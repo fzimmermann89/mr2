@@ -183,6 +183,7 @@ Resources
 
    user_guide
    data
+   operators
    examples
    contributor_guide
    api
