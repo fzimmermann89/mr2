@@ -300,7 +300,8 @@ def download_brainweb(
     def norm_(values: list[np.ndarray]) -> np.ndarray:
         """Normalize values to sum to 1 and convert to uint8."""
         for i, x in enumerate(values):
-            values[i] = np.clip(x - np.min(x[50], (0, 1)), 0, 4096)
+            # signed arithmetic, as the uint16 values would wrap around below the offset
+            values[i] = np.clip(x.astype(np.int32) - np.min(x[50]), 0, 4096)
         sum_values = sum(values)
         values.pop(ALL_CLASSES.index('bck'))  # typos: ignore
         for i, x in enumerate(values):
@@ -350,9 +351,7 @@ def download_brainweb(
                     if (
                         f.attrs.get('version', 0) == VERSION
                         and f.attrs.get('subject', 0) == int(subject)
-                        and f['classes'].compression == 'lzf'
-                        if compress
-                        else None
+                        and (not compress or f['classes'].compression == 'lzf')
                     ):
                         # file is already downloaded and up to date
                         progressbar.update(len(ALL_CLASSES))
@@ -442,7 +441,7 @@ class BrainwebVolumes(torch.utils.data.Dataset):
             Random seed. Can be an int, the strings ``index`` to use subject index as seed,
             or ``random`` for random seed.
         """
-        self.files = list(Path(folder).glob('s??.h5'))
+        self.files = sorted(Path(folder).glob('s??.h5'))
 
         if not self.files:
             raise FileNotFoundError(f'No files found in {folder}.')
@@ -469,34 +468,37 @@ class BrainwebVolumes(torch.utils.data.Dataset):
         with h5py.File(self.files[index]) as file:
             data = torch.as_tensor(np.array(file['classes'], dtype=np.uint8))
             classnames = tuple(file.attrs['classnames'])
+        rng = torch.Generator().manual_seed(index) if self._rng is None else self._rng
+        # same foreground definition as BrainwebSlices; the sum is int64, so it does not overflow
+        mask = data.sum(-1) > 0.5 * 255
         result: dict[Literal['r1', 'r2', 'm0', 't1', 't2', 'mask', 'tissueclass'] | TClassNames, torch.Tensor] = {}
         for el in self.what:
             if el == 'r1':
                 # / 255 to convert from uint8 to 0...1
-                values = torch.stack([self.parameters[k].sample_r1() for k in classnames]) / 255
+                values = torch.stack([self.parameters[k].sample_r1(rng) for k in classnames]) / 255
                 result[el] = (data.to(values) @ values)[..., 0]
             elif el == 'r2':
-                values = torch.stack([self.parameters[k].sample_r2() for k in classnames]) / 255
+                values = torch.stack([self.parameters[k].sample_r2(rng) for k in classnames]) / 255
                 result[el] = (data.to(values) @ values)[..., 0]
             elif el == 'm0':
-                values = torch.stack([self.parameters[k].sample_m0() for k in classnames]) / 255
+                values = torch.stack([self.parameters[k].sample_m0(rng) for k in classnames]) / 255
                 result[el] = (data.to(values) @ values)[..., 0]
             elif el == 't1':
-                values = torch.stack([self.parameters[k].sample_r1() for k in classnames]) / 255
+                values = torch.stack([self.parameters[k].sample_r1(rng) for k in classnames]) / 255
                 result[el] = (data.to(values) @ values)[..., 0].reciprocal()
             elif el == 't2':
-                values = torch.stack([self.parameters[k].sample_r2() for k in classnames]) / 255
+                values = torch.stack([self.parameters[k].sample_r2(rng) for k in classnames]) / 255
                 result[el] = (data.to(values) @ values)[..., 0].reciprocal()
             elif el == 'tissueclass':
                 result[el] = data.argmax(-1)
             elif el in classnames:
                 result[el] = data[..., classnames.index(el)] / 255
             elif el == 'mask':
-                mask = (data < 20).all(-1)
-                mask = (
-                    torch.nn.functional.conv3d(mask[None, None].float(), torch.ones(1, 1, 3, 3, 3), padding=1)[0, 0] < 1
+                # foreground without its boundary, as in BrainwebSlices
+                result[el] = (
+                    torch.nn.functional.conv3d((~mask)[None, None].float(), torch.ones(1, 1, 3, 3, 3), padding=1)[0, 0]
+                    < 1
                 )
-                result[el] = ~mask
             else:
                 raise NotImplementedError(f'what=({el},) is not implemented.')
 

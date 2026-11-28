@@ -248,3 +248,120 @@ def test_brainwebslices_no_files(tmp_path) -> None:
     """Ensure error is raised if no files are found."""
     with pytest.raises(FileNotFoundError):
         BrainwebSlices(folder=tmp_path)
+
+
+@pytest.fixture
+def brainweb_sphere_data(tmp_path):
+    """Create two small synthetic subjects with a white matter sphere surrounded by air."""
+    shape = (12, 14, 16)
+    classnames = [c for c in ALL_CLASSES if c != 'bck']  # typos: ignore
+    zz, yy, xx = np.meshgrid(*[np.arange(s) - (s - 1) / 2 for s in shape], indexing='ij')
+    sphere = zz**2 + yy**2 + xx**2 <= 4.5**2
+    for subject, tissue in enumerate(('wht', 'gry')):
+        data = np.zeros((*shape, len(classnames)), dtype=np.uint8)
+        data[sphere, classnames.index(tissue)] = 255
+        with h5py.File(tmp_path / f's{subject:02d}.h5', 'w') as f:
+            f.create_dataset('classes', data=data)
+            f.attrs['classnames'] = classnames
+            f.attrs['subject'] = subject
+            f.attrs['version'] = VERSION
+    return tmp_path, torch.as_tensor(sphere)
+
+
+def test_brainwebvolumes_without_mask(brainweb_sphere_data) -> None:
+    """Test that BrainwebVolumes works if 'mask' is not requested."""
+    folder, sphere = brainweb_sphere_data
+    sample = BrainwebVolumes(folder=folder, what=('r1', 'tissueclass'))[0]
+    assert (sample['r1'][~sphere] == 0).all()
+    assert (sample['r1'][sphere] > 0).all()
+    assert (sample['tissueclass'][~sphere] == -1).all()
+
+
+def test_brainwebvolumes_mask(brainweb_sphere_data) -> None:
+    """Test that the BrainwebVolumes mask is the (eroded) foreground, as for BrainwebSlices."""
+    folder, sphere = brainweb_sphere_data
+    sample = BrainwebVolumes(folder=folder, what=('mask', 't1'))[0]
+    eroded = torch.nn.functional.conv3d((~sphere)[None, None].float(), torch.ones(1, 1, 3, 3, 3), padding=1)[0, 0] < 1
+    assert eroded.any()
+    torch.testing.assert_close(sample['mask'], eroded)
+    assert (sample['t1'][~sphere] == 10.0).all()
+    assert (sample['t1'][sphere] < 10.0).all()
+
+
+def test_brainwebvolumes_seed(brainweb_sphere_data) -> None:
+    """Test that BrainwebVolumes uses its seed."""
+    folder, _ = brainweb_sphere_data
+    what: tuple[Literal['r1', 'm0'], ...] = ('r1', 'm0')
+    a, b, c = (BrainwebVolumes(folder=folder, what=what, seed=seed)[0] for seed in (0, 0, 1))
+    torch.testing.assert_close(a, b)
+    assert not torch.equal(a['r1'], c['r1'])
+    d, e = (BrainwebVolumes(folder=folder, what=what, seed='index')[1] for _ in range(2))
+    torch.testing.assert_close(d, e)
+
+
+def test_brainwebvolumes_sorted_files(brainweb_sphere_data, monkeypatch) -> None:
+    """Test that BrainwebVolumes orders subjects independent of the file system order."""
+    folder, sphere = brainweb_sphere_data
+    original_glob = type(folder).glob
+    monkeypatch.setattr(type(folder), 'glob', lambda self, pattern: sorted(original_glob(self, pattern), reverse=True))
+    dataset = BrainwebVolumes(folder=folder, what=('wht',))
+    assert (dataset[0]['wht'][sphere] == 1).all()
+
+
+@pytest.fixture
+def count_requests(monkeypatch, mock_requests) -> list[str]:
+    """Record the URLs requested by `download_brainweb`."""
+    urls: list[str] = []
+    mocked_get = requests.get
+
+    def counting_get(url, timeout):
+        urls.append(url)
+        return mocked_get(url, timeout)
+
+    monkeypatch.setattr(requests, 'get', counting_get)
+    return urls
+
+
+@pytest.mark.parametrize('compress', [False, True])
+def test_download_brainweb_skip_existing(tmp_path, count_requests, compress: bool) -> None:
+    """Test that up-to-date files are not downloaded again."""
+    download_brainweb(output_directory=tmp_path, workers=1, compress=compress)
+    n_first = len(count_requests)
+    assert n_first == 1 + len(ALL_CLASSES)
+    download_brainweb(output_directory=tmp_path, workers=1, compress=compress)
+    assert count_requests[n_first:] == [OVERVIEW_URL]
+
+
+def test_download_brainweb_recompress(tmp_path, count_requests) -> None:
+    """Test that uncompressed files are downloaded again if compression is requested."""
+    download_brainweb(output_directory=tmp_path, workers=1, compress=False)
+    download_brainweb(output_directory=tmp_path, workers=1, compress=True)
+    assert len(count_requests) == 2 * (1 + len(ALL_CLASSES))
+    with h5py.File(tmp_path / 's1.h5') as f:
+        assert f['classes'].compression == 'lzf'
+
+
+def test_download_brainweb_background_offset(tmp_path, monkeypatch) -> None:
+    """Test that subtracting the per-class offset does not wrap around for unsigned data."""
+
+    def mock_get(url, timeout):
+        if url == OVERVIEW_URL:
+            return type('MockResponse', (), {'text': '<option value=1>'})()
+        class_name = re.search(r'do_download_alias=subject\d+_([^&]*)', url).group(1)  # type: ignore[union-attr]
+        data = np.zeros(BRAINWEBTESTSHAPE, dtype=np.uint16)
+        if class_name == 'wht':  # typos: ignore
+            data[:] = 100
+            data[50] = 200  # offset 200 is subtracted, values below must become 0
+        elif class_name == 'gry':
+            data[:] = 300
+            data[50] = 0
+        compressed_data = gzip.compress(data.tobytes(), compresslevel=0)
+        return type('MockResponse', (), {'content': compressed_data, 'raise_for_status': lambda _: None})()
+
+    monkeypatch.setattr(requests, 'get', mock_get)
+    download_brainweb(output_directory=tmp_path, workers=1)
+    with h5py.File(tmp_path / 's1.h5') as f:
+        classes = np.array(f['classes'])
+        classnames = list(f.attrs['classnames'])
+    assert (classes[:50, ..., classnames.index('wht')] == 0).all()  # typos: ignore
+    assert (classes[:50, ..., classnames.index('gry')] == 255).all()
