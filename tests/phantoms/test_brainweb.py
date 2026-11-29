@@ -1,24 +1,12 @@
 import gzip
 import re
-from typing import Literal
 
 import h5py
 import numpy as np
 import pytest
 import requests
 import torch
-from mr2.phantoms.brainweb import (
-    ALL_CLASSES,
-    OVERVIEW_URL,
-    VERSION,
-    BrainwebSlices,
-    BrainwebTissue,
-    BrainwebVolumes,
-    augment,
-    download_brainweb,
-    resize,
-    trim_indices,
-)
+from mr2.phantoms.brainweb import ALL_CLASSES, OVERVIEW_URL, VERSION, BrainwebFractions, download_brainweb
 from mr2.utils import RandomGenerator
 
 BRAINWEBTESTSHAPE = (362 // 2, 434 // 2, 362 // 2)  # reduce the size of the brainweb data for faster testing
@@ -72,184 +60,6 @@ def test_download_brainweb(tmp_path, mock_requests) -> None:
             assert f['classes'].shape == (*BRAINWEBTESTSHAPE, len(ALL_CLASSES) - 1)
 
 
-@pytest.fixture(scope='session')
-def brainweb_test_data(tmp_path_factory, n_subjects=1):
-    """Create temporary HDF5 files for BrainwebVolumes testing."""
-    test_dir = tmp_path_factory.mktemp('brainweb')
-
-    for subject in range(n_subjects):
-        file_path = test_dir / f's{subject:02d}.h5'
-        with h5py.File(file_path, 'w') as f:
-            rng = RandomGenerator(int(subject))
-            fake_data = rng.float32_tensor((*BRAINWEBTESTSHAPE, len(ALL_CLASSES) - 1))
-            fake_data *= 255 / fake_data.sum(-1, keepdim=True)
-            f.create_dataset('classes', data=fake_data.to(torch.uint8))
-
-            # Store metadata
-            f.attrs['classnames'] = [c for c in ALL_CLASSES if c != 'bck']  # typos: ignore
-            f.attrs['subject'] = subject
-            f.attrs['version'] = 1
-    return test_dir
-
-
-def test_brainwebvolumes_init(brainweb_test_data) -> None:
-    """Test BrainwebVolumes dataset initialization."""
-    dataset = BrainwebVolumes(folder=brainweb_test_data)
-    assert len(dataset) == 1  # Single subject in test data
-
-
-def test_brainwebvolumes_getitem(brainweb_test_data) -> None:
-    """Test dataset __getitem__ method."""
-    dataset = BrainwebVolumes(folder=brainweb_test_data, what=('m0', 'mask', 'tissueclass', 'r1'))
-    sample = dataset[0]
-
-    assert isinstance(sample, dict)
-
-    assert sample['m0'].shape == BRAINWEBTESTSHAPE
-    assert sample['r1'].shape == BRAINWEBTESTSHAPE
-    assert sample['mask'].shape == BRAINWEBTESTSHAPE
-    assert sample['tissueclass'].shape == BRAINWEBTESTSHAPE
-
-    assert sample['m0'].dtype == torch.complex64
-    assert sample['r1'].dtype == torch.float
-    assert sample['mask'].dtype == torch.bool
-    assert sample['tissueclass'].dtype == torch.long
-
-    assert not torch.isnan(sample['m0']).any()
-    assert not torch.isnan(sample['r1']).any()
-
-
-def test_brainwebvolumes_no_files(tmp_path) -> None:
-    """Ensure error is raised if no files are found."""
-    with pytest.raises(FileNotFoundError):
-        BrainwebVolumes(folder=tmp_path)
-
-
-def test_brainwebtissue_random_values_tuple() -> None:
-    """Test BrainwebTissue when initialized with tuple parameters."""
-    rng = torch.Generator().manual_seed(42)
-    param = BrainwebTissue((0.5, 1.5), (0.02, 0.1), (0.7, 1.2), (-0.1, 0.1))
-
-    assert isinstance(param.t1, tuple)
-    assert isinstance(param.t2, tuple)
-    assert isinstance(param.m0_abs, tuple)
-    assert isinstance(param.m0_phase, tuple)
-
-    assert param.t1[0] <= 1 / param.sample_r1(rng) <= param.t1[1]
-    assert param.t2[0] <= 1 / param.sample_r2(rng) <= param.t2[1]
-
-    m0 = param.sample_m0(rng)
-    assert param.m0_abs[0] <= m0.abs() <= param.m0_abs[1]
-    assert param.m0_phase[0] <= m0.angle() <= param.m0_phase[1]
-
-
-def test_brainwebtissue_random_values_float() -> None:
-    """Test BrainwebTissue when initialized with float parameters."""
-    rng = torch.Generator().manual_seed(42)
-    param = BrainwebTissue(1.0, 0.05, 0.9, 0.05)
-
-    assert isinstance(param.t1, float)
-    assert isinstance(param.t2, float)
-    assert isinstance(param.m0_abs, float)
-    assert isinstance(param.m0_phase, float)
-
-    assert torch.tensor(param.t1).isclose(1 / param.sample_r1(rng))
-    assert torch.tensor(param.t2).isclose(1 / param.sample_r2(rng))
-
-    m0 = param.sample_m0(rng)
-    assert torch.tensor(param.m0_abs).isclose(m0.abs())
-    assert torch.tensor(param.m0_phase).isclose(m0.angle())
-
-
-@pytest.mark.parametrize('size', [128, 256])
-def test_augment(size) -> None:
-    """Test augment function."""
-    data = RandomGenerator(1).float32_tensor((1, 150, 100))
-
-    aug_data = augment(size)(data, torch.Generator().manual_seed(42))
-    assert aug_data.shape == (1, size, size)
-    assert aug_data.dtype == data.dtype
-
-    aug_data_same = augment(size)(data, torch.Generator().manual_seed(42))
-    torch.testing.assert_close(aug_data, aug_data_same)
-
-    aug_data_different = augment(size)(data, torch.Generator().manual_seed(43))
-    assert not torch.isclose(aug_data, aug_data_different).all()
-
-
-@pytest.mark.parametrize('size', [128, 256])
-def test_resize(size: int) -> None:
-    """Text resize function."""
-    data = RandomGenerator(2).float32_tensor((1, 150, 100))
-    resized = resize(size)(data, None)
-    assert resized.shape == (1, size, size)
-    assert resized.dtype == data.dtype
-
-
-@pytest.mark.parametrize(
-    ('mask', 'expected'),
-    [
-        (torch.tensor([[0, 0, 1], [0, 1, 1], [1, 1, 1]]), (slice(0, 3), slice(0, 3))),
-        (torch.tensor([[0, 0, 0], [0, 1, 0], [0, 0, 0]]), (slice(1, 2), slice(1, 2))),
-    ],
-)
-def test_trim_indices(mask: torch.Tensor, expected: tuple[slice, slice]) -> None:
-    """Test trim_indices function."""
-    assert trim_indices(mask) == expected
-
-
-def test_brainwebslices_init(brainweb_test_data) -> None:
-    """Test BrainwebSlices dataset initialization."""
-    dataset = BrainwebSlices(folder=brainweb_test_data, what=('m0', 'r1'), orientation='axial')
-    assert len(dataset) > 0
-
-
-def test_brainwebslices_getitem(brainweb_test_data) -> None:
-    """Test dataset __getitem__ method."""
-    dataset = BrainwebSlices(
-        folder=brainweb_test_data,
-        what=('m0', 'r1', 't2', 'mask', 'tissueclass', 'dura'),
-        orientation='coronal',
-        skip_slices=((10, 10), (10, 10), (10, 10)),
-    )
-    sample = dataset[0]
-
-    assert isinstance(sample, dict)
-
-    assert sample['m0'].shape[-2:] == (256, 256)
-    assert sample['r1'].shape[-2:] == (256, 256)
-    assert sample['t2'].shape[-2:] == (256, 256)
-    assert sample['mask'].shape[-2:] == (256, 256)
-    assert sample['tissueclass'].shape[-2:] == (256, 256)
-    assert sample['dura'].shape[-2:] == (256, 256)
-
-    assert sample['m0'].dtype == torch.complex64
-    assert sample['r1'].dtype == torch.float
-    assert sample['t2'].dtype == torch.float
-    assert sample['mask'].dtype == torch.bool
-    assert sample['tissueclass'].dtype == torch.long
-
-    assert not torch.isnan(sample['m0']).any()
-    assert not torch.isnan(sample['r1']).any()
-
-
-@pytest.mark.parametrize('orientation', ['axial', 'coronal', 'sagittal'])
-def test_brainwebslices_orientations(brainweb_test_data, orientation: Literal['axial', 'coronal', 'sagittal']) -> None:
-    """Test different slice orientations."""
-    dataset = BrainwebSlices(
-        folder=brainweb_test_data, orientation=orientation, skip_slices=((10, 10), (10, 10), (10, 10))
-    )
-    assert len(dataset) > 0
-    sample = dataset[0]
-    assert isinstance(sample, dict)
-
-
-def test_brainwebslices_no_files(tmp_path) -> None:
-    """Ensure error is raised if no files are found."""
-    with pytest.raises(FileNotFoundError):
-        BrainwebSlices(folder=tmp_path)
-
-
 @pytest.fixture
 def brainweb_sphere_data(tmp_path):
     """Create two small synthetic subjects with a white matter sphere surrounded by air."""
@@ -257,9 +67,10 @@ def brainweb_sphere_data(tmp_path):
     classnames = [c for c in ALL_CLASSES if c != 'bck']  # typos: ignore
     zz, yy, xx = np.meshgrid(*[np.arange(s) - (s - 1) / 2 for s in shape], indexing='ij')
     sphere = zz**2 + yy**2 + xx**2 <= 4.5**2
-    for subject, tissue in enumerate(('wht', 'gry')):
+    for subject, tissue in enumerate(('wht', 'gry')):  # typos: ignore
         data = np.zeros((*shape, len(classnames)), dtype=np.uint8)
         data[sphere, classnames.index(tissue)] = 255
+        data[..., 0, classnames.index('skl')] = 7  # marks the first x slice
         with h5py.File(tmp_path / f's{subject:02d}.h5', 'w') as f:
             f.create_dataset('classes', data=data)
             f.attrs['classnames'] = classnames
@@ -268,49 +79,66 @@ def brainweb_sphere_data(tmp_path):
     return tmp_path, torch.as_tensor(sphere)
 
 
-def test_brainwebvolumes_without_mask(brainweb_sphere_data) -> None:
-    """Test that BrainwebVolumes works if 'mask' is not requested."""
+def test_brainwebfractions_volumes(brainweb_sphere_data) -> None:
+    """Test that whole volumes are returned in sorted subject order."""
     folder, sphere = brainweb_sphere_data
-    sample = BrainwebVolumes(folder=folder, what=('r1', 'tissueclass'))[0]
-    assert (sample['r1'][~sphere] == 0).all()
-    assert (sample['r1'][sphere] > 0).all()
-    assert (sample['tissueclass'][~sphere] == -1).all()
+    dataset = BrainwebFractions(folder)
+    assert len(dataset) == 2
+    fractions = dataset[0]
+    assert fractions.dtype == torch.uint8
+    assert fractions.shape == (11, 12, 14, 16)
+    wht = dataset.classnames.index('wht')  # typos: ignore
+    assert (fractions[wht][sphere] == 255).all()
+    assert (fractions[wht][~sphere] == 0).all()
 
 
-def test_brainwebvolumes_mask(brainweb_sphere_data) -> None:
-    """Test that the BrainwebVolumes mask is the (eroded) foreground, as for BrainwebSlices."""
-    folder, sphere = brainweb_sphere_data
-    sample = BrainwebVolumes(folder=folder, what=('mask', 't1'))[0]
-    eroded = torch.nn.functional.conv3d((~sphere)[None, None].float(), torch.ones(1, 1, 3, 3, 3), padding=1)[0, 0] < 1
-    assert eroded.any()
-    torch.testing.assert_close(sample['mask'], eroded)
-    assert (sample['t1'][~sphere] == 10.0).all()
-    assert (sample['t1'][sphere] < 10.0).all()
-
-
-def test_brainwebvolumes_seed(brainweb_sphere_data) -> None:
-    """Test that BrainwebVolumes uses its seed."""
-    folder, _ = brainweb_sphere_data
-    what: tuple[Literal['r1', 'm0'], ...] = ('r1', 'm0')
-    a, b, c = (BrainwebVolumes(folder=folder, what=what, seed=seed)[0] for seed in (0, 0, 1))
-    torch.testing.assert_close(a, b)
-    assert not torch.equal(a['r1'], c['r1'])
-    d, e = (BrainwebVolumes(folder=folder, what=what, seed='index')[1] for _ in range(2))
-    torch.testing.assert_close(d, e)
-    torch.testing.assert_close(BrainwebVolumes(folder=folder, what=what, seed='index')[-1], d)
-    with pytest.raises(IndexError):
-        BrainwebVolumes(folder=folder, what=what)[2]
-    with pytest.raises(IndexError):
-        BrainwebVolumes(folder=folder, what=what)[-3]
-
-
-def test_brainwebvolumes_sorted_files(brainweb_sphere_data, monkeypatch) -> None:
-    """Test that BrainwebVolumes orders subjects independent of the file system order."""
+def test_brainwebfractions_sorted_files(brainweb_sphere_data, monkeypatch) -> None:
+    """Test that subjects are ordered independent of the file system order."""
     folder, sphere = brainweb_sphere_data
     original_glob = type(folder).glob
     monkeypatch.setattr(type(folder), 'glob', lambda self, pattern: sorted(original_glob(self, pattern), reverse=True))
-    dataset = BrainwebVolumes(folder=folder, what=('wht',))
-    assert (dataset[0]['wht'][sphere] == 1).all()
+    dataset = BrainwebFractions(folder)
+    assert (dataset[0][dataset.classnames.index('wht')][sphere] == 255).all()  # typos: ignore
+
+
+@pytest.mark.parametrize(
+    ('orientation', 'expected_shape', 'n_slabs'),
+    [('axial', (2, 14, 16), 2 * 9), ('coronal', (2, 12, 16), 2 * 11), ('sagittal', (2, 12, 14), 2 * 13)],
+)
+def test_brainwebfractions_slabs(brainweb_sphere_data, orientation, expected_shape, n_slabs) -> None:
+    """Test slabs in all orientations, with the slab normal as first spatial axis."""
+    folder, _ = brainweb_sphere_data
+    dataset = BrainwebFractions(folder, slab_thickness=2, orientation=orientation, skip_slices=((1, 1),) * 3)
+    assert len(dataset) == n_slabs
+    fractions = dataset[0]
+    assert fractions.shape == (11, *expected_shape)
+    skl = dataset.classnames.index('skl')
+    if orientation == 'sagittal':
+        assert (fractions[skl] == 0).all()  # the first x slice is skipped
+    else:
+        assert (fractions[skl][..., 0] == 7).all()
+
+
+def test_brainwebfractions_downsample(brainweb_sphere_data) -> None:
+    """Test conservative downsampling."""
+    folder, _ = brainweb_sphere_data
+    dataset = BrainwebFractions(folder)
+    full = dataset[0].float()
+    dataset.downsample = 2
+    half = dataset[0].float()
+    assert half.shape == (11, 6, 7, 8)
+    torch.testing.assert_close(half.sum((1, 2, 3)) * 8, full.sum((1, 2, 3)), atol=8 * 6 * 7 * 8 * 0.5, rtol=0)
+
+
+def test_brainwebfractions_errors(tmp_path, brainweb_sphere_data) -> None:
+    """Test errors for missing files and invalid arguments."""
+    with pytest.raises(FileNotFoundError):
+        BrainwebFractions(tmp_path / 'empty')
+    folder, _ = brainweb_sphere_data
+    with pytest.raises(ValueError, match='orientation'):
+        BrainwebFractions(folder, slab_thickness=1, orientation='diagonal')  # type: ignore[arg-type]
+    with pytest.raises(FileNotFoundError, match='no slabs'):
+        BrainwebFractions(folder, slab_thickness=1, orientation='axial', skip_slices=((6, 6),) * 3)
 
 
 @pytest.fixture
