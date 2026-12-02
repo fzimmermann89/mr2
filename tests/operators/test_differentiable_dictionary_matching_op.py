@@ -30,27 +30,11 @@ def _make_operator_and_signal(
     return op, y, m0, t1
 
 
-def _real_lstsq(
-    jacobian: torch.Tensor,
-    is_complex: tuple[bool, ...],
-    residual: torch.Tensor,
-    prior_offset: torch.Tensor | None = None,
-    precision: torch.Tensor | None = None,
-) -> torch.Tensor:
-    """Reference step: real least squares over the real and imaginary directions of each complex parameter."""
-    coords = [(k, d) for k, c in enumerate(is_complex) for d in ((1, 1j) if c else (1,))]
-    columns = torch.stack([jacobian[:, k] * d for k, d in coords], dim=1)
-    system = torch.cat((columns.real, columns.imag))
-    target = torch.cat((residual.real, residual.imag))
-    if prior_offset is not None and precision is not None:
-        weight = precision.sqrt().expand(len(coords))
-        system = torch.cat((system, torch.diag(weight)))
-        target = torch.cat((target, weight * torch.stack([(prior_offset[k] * d.conjugate()).real for k, d in coords])))
-    solution = torch.linalg.lstsq(system, target[:, None]).solution[:, 0]
-    step = torch.zeros(len(is_complex), dtype=jacobian.dtype)
-    for value, (k, d) in zip(solution, coords, strict=True):
-        step[k] = step[k] + value * d
-    return step
+def _real_lstsq(system: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """Solve a complex least-squares problem for real unknowns."""
+    system_real = torch.cat((system.real, system.imag))
+    target_real = torch.cat((target.real, target.imag))
+    return torch.linalg.lstsq(system_real, target_real[:, None]).solution[:, 0]
 
 
 class TestDifferentiableDictionaryMatchOp:
@@ -271,64 +255,73 @@ class TestDifferentiableDictionaryMatchOp:
             low_error = (result_k[low_region] - prior_k[low_region]).abs().mean()
             assert high_error < low_error
 
-    @pytest.mark.parametrize('with_prior', [False, True], ids=['no_prior', 'prior'])
-    def test_mixed_real_complex_parameters(self, with_prior: bool) -> None:
-        """A linear model is solved exactly, with real updates for real parameters."""
+    @pytest.mark.parametrize('precision', [0.0, 0.7], ids=['no_prior', 'prior'])
+    def test_mixed_real_complex_parameters(self, precision: float) -> None:
+        """A linear model with a complex and a real parameter is fitted exactly, with a real update."""
         columns = torch.tensor([[1 + 1j, 1j], [1, 1 + 1j], [2j, 1], [1, -1j]], dtype=torch.complex128)
 
         def model(amplitude: torch.Tensor, relaxation: torch.Tensor) -> tuple[torch.Tensor]:
-            return (columns[:, 0, None] * amplitude + columns[:, 1, None] * relaxation,)
+            return (columns[:, :1] * amplitude + columns[:, 1:] * relaxation,)
 
-        start = torch.tensor([1 + 0.5j, 0.3], dtype=torch.complex128)
         op = DifferentiableDictionaryMatchOp(model)
-        op.append(start[:1], start[1:].real)
-        signal = torch.tensor([[1j], [2 - 1j], [1 - 1j], [0.5]], dtype=torch.complex128).requires_grad_()
+        op.append(torch.tensor([1 + 0.5j], dtype=torch.complex128), torch.tensor([0.3], dtype=torch.float64))
+        signal = torch.tensor([[1j], [2 - 1j], [1 - 1j], [0.5]], dtype=torch.complex128, requires_grad=True)
         prior = (torch.tensor([0.5 - 0.2j], dtype=torch.complex128), torch.tensor([0.1], dtype=torch.float64))
-        precision = torch.tensor([0.7 if with_prior else 0.0], dtype=torch.float64)
-        (amplitude, relaxation), fitted = op(signal, prior=prior, prior_precision=precision, return_signal=True)
+        prior_precision = torch.tensor(precision, dtype=torch.float64)
+        (amplitude, relaxation), fitted = op(signal, prior=prior, prior_precision=prior_precision, return_signal=True)
 
-        prior_offset = torch.cat(prior) - start
-        expected = start + _real_lstsq(
-            columns, (True, False), signal[:, 0] - columns @ start, prior_offset=prior_offset, precision=precision
+        # real unknowns: real and imaginary part of the amplitude, relaxation
+        weight = prior_precision.sqrt()
+        system = torch.cat(
+            (
+                torch.stack((columns[:, 0], 1j * columns[:, 0], columns[:, 1]), dim=1),
+                weight * torch.tensor([[1, 1j, 0], [0, 0, 1]], dtype=torch.complex128),
+            )
         )
-        torch.testing.assert_close(amplitude[0], expected[0])
-        torch.testing.assert_close(relaxation[0], expected[1].real)
-        assert not relaxation.is_complex()
+        target = torch.cat((signal.detach()[:, 0], weight * torch.cat(prior)))
+        amplitude_real, amplitude_imag, expected_relaxation = _real_lstsq(system, target)
+        torch.testing.assert_close(amplitude[0], torch.complex(amplitude_real, amplitude_imag))
+        torch.testing.assert_close(relaxation[0], expected_relaxation)
         torch.testing.assert_close(fitted, model(amplitude, relaxation)[0])
 
-        def fit(data: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-            (amplitude, relaxation), fitted = op(data, prior=prior, prior_precision=precision, return_signal=True)
+        def fit(signal: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+            (amplitude, relaxation), fitted = op(
+                signal, prior=prior, prior_precision=prior_precision, return_signal=True
+            )
             return amplitude, relaxation, fitted
 
-        torch.autograd.gradcheck(fit, (signal,))
+        assert torch.autograd.gradcheck(fit, (signal,))
 
     def test_complex_scaling_with_real_parameter(self) -> None:
-        """The step jointly refines a complex scale and a real parameter in the linearized model."""
+        """The refinement step jointly updates a complex scale and a real parameter."""
         base, slope = torch.tensor([[1, 2j, 1 - 1j], [0.5, 1, 2j]], dtype=torch.complex128)
 
         def model(scale: torch.Tensor, relaxation: torch.Tensor) -> tuple[torch.Tensor]:
             return (scale * (base[:, None] + slope[:, None] * relaxation),)
 
         op = DifferentiableDictionaryMatchOp(model, index_of_scaling_parameter=0)
-        relaxation0 = torch.tensor([0.2], dtype=torch.float64)
-        op.append(torch.tensor([1.0], dtype=torch.float64), relaxation0)
-        signal = torch.tensor([[1 + 1j], [-1 + 2j], [0.5 - 1j]], dtype=torch.complex128).requires_grad_()
+        matched_relaxation = torch.tensor([0.2], dtype=torch.float64)
+        op.append(torch.tensor([1.0], dtype=torch.float64), matched_relaxation)
+        signal = torch.tensor([[1 + 1j], [-1 + 2j], [0.5 - 1j]], dtype=torch.complex128, requires_grad=True)
         (scale, relaxation), fitted = op(signal, return_signal=True)
 
-        atom = base + slope * relaxation0
-        scale0 = (atom.conj() @ signal[:, 0]) / atom.abs().square().sum()
-        jacobian = torch.stack((atom, scale0 * slope), dim=1)
-        expected = _real_lstsq(jacobian, (True, False), signal[:, 0] - scale0 * atom)
-        torch.testing.assert_close(scale[0], scale0 + expected[0])
-        torch.testing.assert_close(relaxation[0], relaxation0[0] + expected[1].real)
-        assert not relaxation.is_complex()
-        torch.testing.assert_close(fitted[:, 0], scale0 * atom + jacobian @ expected)
+        # Gauss-Newton step at the matched atom with its least-squares scale.
+        # real unknowns: real and imaginary part of the scale update, relaxation update
+        atom = base + slope * matched_relaxation
+        matched_scale = (atom.conj() @ signal.detach()[:, 0]) / atom.abs().square().sum()
+        system = torch.stack((atom, 1j * atom, matched_scale * slope), dim=1)
+        scale_real, scale_imag, relaxation_step = _real_lstsq(system, signal.detach()[:, 0] - matched_scale * atom)
+        scale_step = torch.complex(scale_real, scale_imag)
+        torch.testing.assert_close(scale[0], matched_scale + scale_step)
+        torch.testing.assert_close(relaxation[0], matched_relaxation[0] + relaxation_step)
+        expected_signal = (matched_scale + scale_step) * atom + matched_scale * slope * relaxation_step
+        torch.testing.assert_close(fitted[:, 0], expected_signal)
 
-        def fit(data: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-            (scale, relaxation), fitted = op(data, return_signal=True)
+        def fit(signal: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+            (scale, relaxation), fitted = op(signal, return_signal=True)
             return scale, relaxation, fitted
 
-        torch.autograd.gradcheck(fit, (signal,))
+        assert torch.autograd.gradcheck(fit, (signal,))
 
     def test_refinement_with_offgrid_target(self) -> None:
         """Test refinement between two points with scaling!= 1"""

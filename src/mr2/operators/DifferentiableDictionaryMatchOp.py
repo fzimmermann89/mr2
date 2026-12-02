@@ -80,6 +80,22 @@ def _dictionary_match_scores(
     return scores
 
 
+def _solve_real_step(lhs: torch.Tensor, rhs: torch.Tensor, is_complex: list[bool]) -> torch.Tensor:
+    """Solve the batched normal equations with real updates for real-valued parameters.
+
+    Each real parameter is one real unknown and each complex parameter two, along the
+    directions 1 and i. The real system is formed from the Hermitian `lhs` and `rhs`.
+    Returns the step with shape `(batch, n_parameters)`.
+    """
+    dtype = lhs.dtype.to_complex() if any(is_complex) else lhs.dtype
+    index = torch.tensor([k for k, c in enumerate(is_complex) for _ in range(1 + c)], device=lhs.device)
+    direction = torch.tensor([d for c in is_complex for d in ((1, 1j) if c else (1,))], dtype=dtype, device=lhs.device)
+    lhs_real = (direction.conj()[:, None] * lhs[:, index][:, :, index] * direction).real
+    rhs_real = (direction.conj() * rhs[:, index]).real
+    step = torch.linalg.solve(lhs_real, rhs_real.to(lhs_real.dtype)) * direction
+    return step.new_zeros(len(step), len(is_complex)).index_add(1, index, step)
+
+
 class DifferentiableDictionaryMatchOp(Operator[torch.Tensor, tuple[Unpack[Tin]]]):
     r"""Differentiable Dictionary Matching Operator.
 
@@ -320,10 +336,10 @@ class DifferentiableDictionaryMatchOp(Operator[torch.Tensor, tuple[Unpack[Tin]]]
                     'of parameters.'
                 )
             prior_precision_ = tuple(lam for lam in prior_precision if isinstance(lam, torch.Tensor))
-            stored_indices = [k for k in range(n_x) if k != scaling_position]
-            if any(
-                prior_[k].is_complex() and not x_k.is_complex() for k, x_k in zip(stored_indices, self.x, strict=True)
-            ):
+            is_real = [not x_k.is_complex() for x_k in self.x]
+            if scaling_position is not None:
+                is_real.insert(scaling_position, False)
+            if any(p.is_complex() and real for p, real in zip(prior_, is_real, strict=True)):
                 raise ValueError('Priors of real-valued parameters must be real.')
             prior_flat = [p.broadcast_to(batch_shape).flatten() for p in prior_]
             precision_flat = [lam.broadcast_to(batch_shape).to(dtype.to_real()).flatten() for lam in prior_precision_]
@@ -407,29 +423,13 @@ class DifferentiableDictionaryMatchOp(Operator[torch.Tensor, tuple[Unpack[Tin]]]
             lam = torch.stack(precision_flat, dim=1)
             lhs = lhs + torch.diag_embed(lam).to(j.dtype)
             rhs = rhs + lam * torch.stack([(p_k - x_k) for p_k, x_k in zip(prior_flat, x, strict=True)], dim=1)
-
-        # Solve in real coordinates: one direction per real parameter, two (1 and i) per complex parameter.
-        is_complex = [value.is_complex() for value in x]
-        column = torch.tensor([k for k, c in enumerate(is_complex) for _ in range(1 + c)], device=lhs.device)
-        direction_dtype = lhs.dtype.to_real().to_complex() if any(is_complex) else lhs.dtype.to_real()
-        direction = torch.tensor(
-            [d for c in is_complex for d in ((1, 1j) if c else (1,))], dtype=direction_dtype, device=lhs.device
-        )
-        lhs = (direction.conj()[:, None] * lhs[:, column][:, :, column] * direction).real
-        rhs = (direction.conj() * rhs[:, column]).real
-        solve_dtype = torch.result_type(lhs, rhs)
-        step = torch.linalg.solve(lhs.to(solve_dtype), rhs.to(solve_dtype)) * direction
-        delta = step.new_zeros(len(step), n_x).index_add(1, column, step)
-
+        delta = _solve_real_step(lhs, rhs, [x_k.is_complex() for x_k in x])
         result = [
-            (value + (d if value.is_complex() else d.real)).reshape(batch_shape)
-            for value, d in zip(x, delta.unbind(1), strict=True)
+            (x_k + (d if x_k.is_complex() else d.real)).reshape(batch_shape)
+            for x_k, d in zip(x, delta.unbind(1), strict=True)
         ]
         params = cast(tuple[Unpack[Tin]], tuple(result))
         if return_signal:
-            signal_dtype = torch.result_type(j, delta)
-            y_approx = (y + (j.to(signal_dtype) @ delta.to(signal_dtype).unsqueeze(-1)).squeeze(-1)).mT.reshape(
-                input_signal.shape
-            )
-            return params, y_approx
+            y_approx = y + (j.to(delta.dtype) @ delta.unsqueeze(-1)).squeeze(-1)
+            return params, y_approx.mT.reshape(input_signal.shape)
         return params
