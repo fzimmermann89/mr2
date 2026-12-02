@@ -80,22 +80,6 @@ def _dictionary_match_scores(
     return scores
 
 
-def _solve_real_step(lhs: torch.Tensor, rhs: torch.Tensor, is_complex: list[bool]) -> torch.Tensor:
-    """Solve the batched normal equations with real updates for real-valued parameters.
-
-    Each real parameter is one real unknown and each complex parameter two, along the
-    directions 1 and i. The real system is formed from the Hermitian `lhs` and `rhs`.
-    Returns the step with shape `(batch, n_parameters)`.
-    """
-    dtype = lhs.dtype.to_complex() if any(is_complex) else lhs.dtype
-    index = torch.tensor([k for k, c in enumerate(is_complex) for _ in range(1 + c)], device=lhs.device)
-    direction = torch.tensor([d for c in is_complex for d in ((1, 1j) if c else (1,))], dtype=dtype, device=lhs.device)
-    lhs_real = (direction.conj()[:, None] * lhs[:, index][:, :, index] * direction).real
-    rhs_real = (direction.conj() * rhs[:, index]).real
-    step = torch.linalg.solve(lhs_real, rhs_real.to(lhs_real.dtype)) * direction
-    return step.new_zeros(len(step), len(is_complex)).index_add(1, index, step)
-
-
 class DifferentiableDictionaryMatchOp(Operator[torch.Tensor, tuple[Unpack[Tin]]]):
     r"""Differentiable Dictionary Matching Operator.
 
@@ -423,7 +407,20 @@ class DifferentiableDictionaryMatchOp(Operator[torch.Tensor, tuple[Unpack[Tin]]]
             lam = torch.stack(precision_flat, dim=1)
             lhs = lhs + torch.diag_embed(lam).to(j.dtype)
             rhs = rhs + lam * torch.stack([(p_k - x_k) for p_k, x_k in zip(prior_flat, x, strict=True)], dim=1)
-        delta = _solve_real_step(lhs, rhs, [x_k.is_complex() for x_k in x])
+
+        # Solve for real unknowns: one per real parameter, two (directions 1 and i) per complex parameter.
+        is_complex = [x_k.is_complex() for x_k in x]
+        index = torch.tensor([k for k, c in enumerate(is_complex) for _ in range(1 + c)], device=lhs.device)
+        direction = torch.tensor(
+            [d for c in is_complex for d in ((1, 1j) if c else (1,))],
+            dtype=lhs.dtype.to_complex() if any(is_complex) else lhs.dtype,
+            device=lhs.device,
+        )
+        lhs = (direction.conj()[:, None] * lhs[:, index][:, :, index] * direction).real
+        rhs = (direction.conj() * rhs[:, index]).real
+        step = torch.linalg.solve(lhs, rhs.to(lhs.dtype)) * direction
+        delta = step.new_zeros(len(step), n_x).index_add(1, index, step)
+
         result = [
             (x_k + (d if x_k.is_complex() else d.real)).reshape(batch_shape)
             for x_k, d in zip(x, delta.unbind(1), strict=True)
