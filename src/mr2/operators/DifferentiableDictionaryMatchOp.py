@@ -237,6 +237,8 @@ class DifferentiableDictionaryMatchOp(Operator[torch.Tensor, tuple[Unpack[Tin]]]
         Performs dictionary matching, optionally with a prior, followed by a
         single Gauss-Newton refinement step using precomputed Jacobians.
         The solution step is differentiable in ``input_signal``.
+        Real-valued parameters receive real updates. Complex parameters, including
+        the scaling parameter, are refined jointly in their real and imaginary directions.
 
 
         Parameters
@@ -249,6 +251,7 @@ class DifferentiableDictionaryMatchOp(Operator[torch.Tensor, tuple[Unpack[Tin]]]
         prior
             Prior means, one tensor per returned parameter. Each tensor must be
             broadcastable to the batch/image shape ``input_signal.shape[1:]``.
+            Priors of real-valued parameters must be real.
         prior_precision
             Diagonal prior precisions, one tensor per returned parameter, or a single
             tensor to use for all parameters. Each tensor must be broadcastable to
@@ -317,6 +320,11 @@ class DifferentiableDictionaryMatchOp(Operator[torch.Tensor, tuple[Unpack[Tin]]]
                     'of parameters.'
                 )
             prior_precision_ = tuple(lam for lam in prior_precision if isinstance(lam, torch.Tensor))
+            stored_indices = [k for k in range(n_x) if k != scaling_position]
+            if any(
+                prior_[k].is_complex() and not x_k.is_complex() for k, x_k in zip(stored_indices, self.x, strict=True)
+            ):
+                raise ValueError('Priors of real-valued parameters must be real.')
             prior_flat = [p.broadcast_to(batch_shape).flatten() for p in prior_]
             precision_flat = [lam.broadcast_to(batch_shape).to(dtype.to_real()).flatten() for lam in prior_precision_]
 
@@ -399,13 +407,29 @@ class DifferentiableDictionaryMatchOp(Operator[torch.Tensor, tuple[Unpack[Tin]]]
             lam = torch.stack(precision_flat, dim=1)
             lhs = lhs + torch.diag_embed(lam).to(j.dtype)
             rhs = rhs + lam * torch.stack([(p_k - x_k) for p_k, x_k in zip(prior_flat, x, strict=True)], dim=1)
-        delta = torch.linalg.solve(lhs, rhs)
-        # Use the same projected step for the parameters and the linearized signal.
-        updates = [d if value.is_complex() else d.real for value, d in zip(x, delta.unbind(1), strict=True)]
-        result = [(value + d).reshape(batch_shape) for value, d in zip(x, updates, strict=True)]
+
+        # Solve in real coordinates: one direction per real parameter, two (1 and i) per complex parameter.
+        is_complex = [value.is_complex() for value in x]
+        column = torch.tensor([k for k, c in enumerate(is_complex) for _ in range(1 + c)], device=lhs.device)
+        direction_dtype = lhs.dtype.to_real().to_complex() if any(is_complex) else lhs.dtype.to_real()
+        direction = torch.tensor(
+            [d for c in is_complex for d in ((1, 1j) if c else (1,))], dtype=direction_dtype, device=lhs.device
+        )
+        lhs = (direction.conj()[:, None] * lhs[:, column][:, :, column] * direction).real
+        rhs = (direction.conj() * rhs[:, column]).real
+        solve_dtype = torch.result_type(lhs, rhs)
+        step = torch.linalg.solve(lhs.to(solve_dtype), rhs.to(solve_dtype)) * direction
+        delta = step.new_zeros(len(step), n_x).index_add(1, column, step)
+
+        result = [
+            (value + (d if value.is_complex() else d.real)).reshape(batch_shape)
+            for value, d in zip(x, delta.unbind(1), strict=True)
+        ]
         params = cast(tuple[Unpack[Tin]], tuple(result))
         if return_signal:
-            delta = torch.stack(updates, dim=1).to(j.dtype)
-            y_approx = (y + (j @ delta.unsqueeze(-1)).squeeze(-1)).mT.reshape(input_signal.shape)
+            signal_dtype = torch.result_type(j, delta)
+            y_approx = (y + (j.to(signal_dtype) @ delta.to(signal_dtype).unsqueeze(-1)).squeeze(-1)).mT.reshape(
+                input_signal.shape
+            )
             return params, y_approx
         return params

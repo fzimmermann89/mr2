@@ -30,6 +30,29 @@ def _make_operator_and_signal(
     return op, y, m0, t1
 
 
+def _real_lstsq(
+    jacobian: torch.Tensor,
+    is_complex: tuple[bool, ...],
+    residual: torch.Tensor,
+    prior_offset: torch.Tensor | None = None,
+    precision: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Reference step: real least squares over the real and imaginary directions of each complex parameter."""
+    coords = [(k, d) for k, c in enumerate(is_complex) for d in ((1, 1j) if c else (1,))]
+    columns = torch.stack([jacobian[:, k] * d for k, d in coords], dim=1)
+    system = torch.cat((columns.real, columns.imag))
+    target = torch.cat((residual.real, residual.imag))
+    if prior_offset is not None and precision is not None:
+        weight = precision.sqrt().expand(len(coords))
+        system = torch.cat((system, torch.diag(weight)))
+        target = torch.cat((target, weight * torch.stack([(prior_offset[k] * d.conjugate()).real for k, d in coords])))
+    solution = torch.linalg.lstsq(system, target[:, None]).solution[:, 0]
+    step = torch.zeros(len(is_complex), dtype=jacobian.dtype)
+    for value, (k, d) in zip(solution, coords, strict=True):
+        step[k] = step[k] + value * d
+    return step
+
+
 class TestDifferentiableDictionaryMatchOp:
     """Tests for DifferentiableDictionaryMatchOp."""
 
@@ -248,26 +271,62 @@ class TestDifferentiableDictionaryMatchOp:
             low_error = (result_k[low_region] - prior_k[low_region]).abs().mean()
             assert high_error < low_error
 
-    def test_return_signal_respects_real_parameters(self) -> None:
-        """The linearized signal uses the same real update as the reported parameter."""
-        columns = torch.tensor([[1 + 1j, 1j], [1, 1 + 1j], [2j, 1]], dtype=torch.complex128)
+    @pytest.mark.parametrize('with_prior', [False, True], ids=['no_prior', 'prior'])
+    def test_mixed_real_complex_parameters(self, with_prior: bool) -> None:
+        """A linear model is solved exactly, with real updates for real parameters."""
+        columns = torch.tensor([[1 + 1j, 1j], [1, 1 + 1j], [2j, 1], [1, -1j]], dtype=torch.complex128)
 
         def model(amplitude: torch.Tensor, relaxation: torch.Tensor) -> tuple[torch.Tensor]:
             return (columns[:, 0, None] * amplitude + columns[:, 1, None] * relaxation,)
 
+        start = torch.tensor([1 + 0.5j, 0.3], dtype=torch.complex128)
         op = DifferentiableDictionaryMatchOp(model)
-        op.append(torch.tensor([1 + 0.5j], dtype=torch.complex128), torch.tensor([0.3], dtype=torch.float64))
-        signal = torch.tensor([[1j], [2 - 1j], [1 - 1j]], dtype=torch.complex128).requires_grad_()
-        (amplitude, relaxation), fitted = op(signal, return_signal=True)
+        op.append(start[:1], start[1:].real)
+        signal = torch.tensor([[1j], [2 - 1j], [1 - 1j], [0.5]], dtype=torch.complex128).requires_grad_()
+        prior = (torch.tensor([0.5 - 0.2j], dtype=torch.complex128), torch.tensor([0.1], dtype=torch.float64))
+        precision = torch.tensor([0.7 if with_prior else 0.0], dtype=torch.float64)
+        (amplitude, relaxation), fitted = op(signal, prior=prior, prior_precision=precision, return_signal=True)
 
-        expected = torch.linalg.lstsq(columns, signal).solution[:, 0]
+        prior_offset = torch.cat(prior) - start
+        expected = start + _real_lstsq(
+            columns, (True, False), signal[:, 0] - columns @ start, prior_offset=prior_offset, precision=precision
+        )
         torch.testing.assert_close(amplitude[0], expected[0])
         torch.testing.assert_close(relaxation[0], expected[1].real)
+        assert not relaxation.is_complex()
         torch.testing.assert_close(fitted, model(amplitude, relaxation)[0])
 
         def fit(data: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-            (amplitude, relaxation), fitted = op(data, return_signal=True)
+            (amplitude, relaxation), fitted = op(data, prior=prior, prior_precision=precision, return_signal=True)
             return amplitude, relaxation, fitted
+
+        torch.autograd.gradcheck(fit, (signal,))
+
+    def test_complex_scaling_with_real_parameter(self) -> None:
+        """The step jointly refines a complex scale and a real parameter in the linearized model."""
+        base, slope = torch.tensor([[1, 2j, 1 - 1j], [0.5, 1, 2j]], dtype=torch.complex128)
+
+        def model(scale: torch.Tensor, relaxation: torch.Tensor) -> tuple[torch.Tensor]:
+            return (scale * (base[:, None] + slope[:, None] * relaxation),)
+
+        op = DifferentiableDictionaryMatchOp(model, index_of_scaling_parameter=0)
+        relaxation0 = torch.tensor([0.2], dtype=torch.float64)
+        op.append(torch.tensor([1.0], dtype=torch.float64), relaxation0)
+        signal = torch.tensor([[1 + 1j], [-1 + 2j], [0.5 - 1j]], dtype=torch.complex128).requires_grad_()
+        (scale, relaxation), fitted = op(signal, return_signal=True)
+
+        atom = base + slope * relaxation0
+        scale0 = (atom.conj() @ signal[:, 0]) / atom.abs().square().sum()
+        jacobian = torch.stack((atom, scale0 * slope), dim=1)
+        expected = _real_lstsq(jacobian, (True, False), signal[:, 0] - scale0 * atom)
+        torch.testing.assert_close(scale[0], scale0 + expected[0])
+        torch.testing.assert_close(relaxation[0], relaxation0[0] + expected[1].real)
+        assert not relaxation.is_complex()
+        torch.testing.assert_close(fitted[:, 0], scale0 * atom + jacobian @ expected)
+
+        def fit(data: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+            (scale, relaxation), fitted = op(data, return_signal=True)
+            return scale, relaxation, fitted
 
         torch.autograd.gradcheck(fit, (signal,))
 
@@ -309,6 +368,8 @@ class TestDifferentiableDictionaryMatchOp:
             op(y, prior=(m0, t1), prior_precision=(torch.tensor(-1.0), torch.tensor(1.0)))
         with pytest.raises(ValueError, match='prior_precision must be a tuple of finite non-negative real tensors'):
             op(y, prior=(m0, t1), prior_precision=(torch.tensor(1.0 + 1.0j), torch.tensor(1.0)))
+        with pytest.raises(ValueError, match='real-valued'):
+            op(y, prior=(m0, t1 + 0j), prior_precision=prior_precision)
         for bad_value in (torch.tensor(float('nan')), torch.tensor(float('inf'))):
             with pytest.raises(ValueError, match='prior_precision must be a tuple of finite non-negative real tensors'):
                 op(y, prior=(m0, t1), prior_precision=(bad_value, torch.tensor(1.0)))
