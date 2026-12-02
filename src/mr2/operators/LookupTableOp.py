@@ -141,13 +141,11 @@ class LookupTableOp(Operator[Unpack[Tin], tuple[torch.Tensor,]]):
 
         flattened_parameters = tuple(p.flatten() for p in lookup_parameters)
         scale_flat = None if scale is None else scale.flatten()
-        if self._n_lookup_parameters == 2:
-            result_flat = self._interpolate_2d(*flattened_parameters)
+        if self._n_lookup_parameters == 1:
+            (query,) = flattened_parameters
+            result_flat = _interp_along_axis(query, self._grid_axes[0], self._lut)
         else:
-            n_points = flattened_parameters[0].numel()
-            result_flat = self._lut.unsqueeze(0).expand(n_points, *self._lut.shape)
-            for query, axis in zip(flattened_parameters, self._grid_axes, strict=True):
-                result_flat = _interp_along_axis(query, axis, result_flat, axis=1)
+            result_flat = self._interpolate_corners(flattened_parameters)
 
         if scale_flat is not None:
             result_flat = unsqueeze_right(scale_flat, self._value_ndim) * result_flat
@@ -161,14 +159,37 @@ class LookupTableOp(Operator[Unpack[Tin], tuple[torch.Tensor,]]):
             ).contiguous()
         return (result,)
 
-    def _interpolate_2d(self, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
-        x1, x_weight = _interpolation_bracket(x, self._grid_axes[0], self._lut.dtype)
-        y1, y_weight = _interpolation_bracket(y, self._grid_axes[1], self._lut.dtype)
+    def _interpolate_corners(self, queries: tuple[torch.Tensor, ...]) -> torch.Tensor:
+        (x1, weight_x), (y1, weight_y), *remaining = [
+            _interpolation_bracket(query, axis, self._lut.dtype)
+            for query, axis in zip(queries, self._grid_axes, strict=True)
+        ]
+        # Broadcast the indices across the corners of the remaining axes.
+        x1 = unsqueeze_right(x1, len(remaining))
+        y1 = unsqueeze_right(y1, len(remaining))
         x0, y0 = x1 - 1, y1 - 1
-        x_weight = unsqueeze_right(x_weight, self._value_ndim)
-        y_weight = unsqueeze_right(y_weight, self._value_ndim)
+        indices = []
+        for dim, (upper, _) in enumerate(remaining):
+            index_shape = [upper.numel(), *([1] * len(remaining))]
+            index_shape[dim + 1] = 2
+            indices.append(torch.stack((upper - 1, upper), dim=1).reshape(index_shape))
 
-        # Keep the axis order of the iterative path while gathering only the four corners.
-        lower = _lerp_samples(self._lut[x0, y0], self._lut[x1, y0], x_weight)
-        upper = _lerp_samples(self._lut[x0, y1], self._lut[x1, y1], x_weight)
-        return _lerp_samples(lower, upper, y_weight)
+        # Interpolate the first pair as the corners are gathered to limit peak memory.
+        weight_x = unsqueeze_right(weight_x, len(remaining) + self._value_ndim)
+        weight_y = unsqueeze_right(weight_y, len(remaining) + self._value_ndim)
+        lower = _lerp_samples(self._lut[(x0, y0, *indices)], self._lut[(x1, y0, *indices)], weight_x)
+        upper = _lerp_samples(self._lut[(x0, y1, *indices)], self._lut[(x1, y1, *indices)], weight_x)
+        corners = _lerp_samples(lower, upper, weight_y)
+
+        # Reduce each pair in grid order to match the iterative interpolation.
+        for dim in range(0, len(remaining) - 1, 2):
+            lower_x, upper_x = corners.unbind(dim=1)
+            weight_x = unsqueeze_right(remaining[dim][1], lower_x.ndim - 1)
+            lower_y, upper_y = _lerp_samples(lower_x, upper_x, weight_x).unbind(dim=1)
+            weight_y = unsqueeze_right(remaining[dim + 1][1], lower_y.ndim - 1)
+            corners = _lerp_samples(lower_y, upper_y, weight_y)
+
+        if len(remaining) % 2:
+            lower, upper = corners.unbind(dim=1)
+            corners = _lerp_samples(lower, upper, unsqueeze_right(remaining[-1][1], self._value_ndim))
+        return corners

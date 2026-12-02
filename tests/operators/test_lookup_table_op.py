@@ -109,33 +109,38 @@ def test_lookup_table_op_autograd() -> None:
 
 
 @pytest.mark.parametrize('dtype', [torch.float32, torch.complex64])
-def test_lookup_table_op_matches_iterative_interpolation(dtype: torch.dtype) -> None:
-    """The two-axis path preserves values, reverse gradients, and JVPs."""
+@pytest.mark.parametrize('n_axes', [1, 2, 3, 4, 5])
+def test_lookup_table_op_matches_iterative_interpolation(dtype: torch.dtype, n_axes: int) -> None:
+    """The lookup preserves values, reverse gradients, and JVPs across grid dimensions."""
     generator = torch.Generator().manual_seed(0)
-    table = torch.randn(2, 5, 4, 5, dtype=dtype, generator=generator, requires_grad=True)
-
-    def model(_x: torch.Tensor, scale: torch.Tensor, _y: torch.Tensor) -> tuple[torch.Tensor]:
-        return (scale * table,)
-
-    operator = LookupTableOp(model, ((0.0, 4.0, 4), (0.0, 5.0, 5)), index_of_scaling_parameter=1)
-    # Construction uses linspace, but interpolation works with stored nonuniform axes.
     x_axis = torch.tensor([0.0, 0.5, 2.0, 4.0])
     y_axis = torch.tensor([0.0, 1.0, 1.5, 3.0, 5.0])
-    operator._grid_axes[0] = x_axis
-    operator._grid_axes[1] = y_axis
+    axes = tuple((x_axis, y_axis)[dim % 2] for dim in range(n_axes))
+    table = torch.randn(2, 5, *(len(axis) for axis in axes), dtype=dtype, generator=generator, requires_grad=True)
 
-    def reference(x: torch.Tensor, scale: torch.Tensor, y: torch.Tensor) -> tuple[torch.Tensor]:
-        x, scale, y = torch.broadcast_tensors(x, scale, y)
-        samples = table.permute(2, 3, 0, 1).expand(x.numel(), 4, 5, 2, 5)
-        along_x = _interp_along_axis(x.flatten(), x_axis, samples, axis=1)
-        along_y = _interp_along_axis(y.flatten(), y_axis, along_x, axis=1)
-        return (scale * along_y.reshape(*x.shape, 2, 5).movedim((-2, -1), (0, 1)),)
+    def model(_x: torch.Tensor, scale: torch.Tensor, *_queries: torch.Tensor) -> tuple[torch.Tensor]:
+        return (scale * table,)
+
+    ranges = tuple((float(axis[0]), float(axis[-1]), len(axis)) for axis in axes)
+    operator = LookupTableOp(model, ranges, index_of_scaling_parameter=1)
+    # Construction uses linspace, but interpolation works with stored nonuniform axes.
+    for dim, axis in enumerate(axes):
+        operator._grid_axes[dim] = axis
+
+    def reference(*parameters: torch.Tensor) -> tuple[torch.Tensor]:
+        x, scale, *other_queries = torch.broadcast_tensors(*parameters)
+        samples = table.movedim((0, 1), (-2, -1)).unsqueeze(0)
+        result = samples.expand(x.numel(), *samples.shape[1:])
+        for query, axis in zip((x, *other_queries), axes, strict=True):
+            result = _interp_along_axis(query.flatten(), axis, result, axis=1)
+        return (scale * result.reshape(*x.shape, 2, 5).movedim((-2, -1), (0, 1)),)
 
     # Both axes cover queries below, on, between, and above their knots.
-    x = torch.tensor([[-1.0], [0.0], [0.5], [1.0], [4.0], [6.0]], requires_grad=True)
-    y = torch.tensor([[-1.0, 0.0, 1.5, 2.0, 5.0, 6.0]], requires_grad=True)
+    x = torch.tensor([[-1.0], [0.0], [0.5], [1.0], [4.0], [6.0]])
+    y = torch.tensor([[-1.0, 0.0, 1.5, 2.0, 5.0, 6.0]])
+    queries = tuple((x, y)[dim % 2].roll(dim).requires_grad_() for dim in range(n_axes))
     scale = torch.tensor([[[0.5]], [[2.0]]], requires_grad=True)
-    inputs = (x, scale, y)
+    inputs = (queries[0], scale, *queries[1:])
     tangents = tuple(torch.randn(p.shape, generator=generator) for p in inputs)
 
     (result,), (jvp,), *_ = torch.func.jvp(operator, inputs, tangents)
