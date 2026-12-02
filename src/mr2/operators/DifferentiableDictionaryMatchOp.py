@@ -400,12 +400,12 @@ class DifferentiableDictionaryMatchOp(Operator[torch.Tensor, tuple[Unpack[Tin]]]
             lhs = lhs + torch.diag_embed(lam).to(j.dtype)
             rhs = rhs + lam * torch.stack([(p_k - x_k) for p_k, x_k in zip(prior_flat, x, strict=True)], dim=1)
         delta = torch.linalg.solve(lhs, rhs)
-        result = [
-            (x + (d if x.is_complex() else d.real)).reshape(batch_shape)
-            for x, d in zip(x, delta.unbind(1), strict=True)
-        ]
+        # Use the same projected step for the parameters and the linearized signal.
+        updates = [d if value.is_complex() else d.real for value, d in zip(x, delta.unbind(1), strict=True)]
+        result = [(value + d).reshape(batch_shape) for value, d in zip(x, updates, strict=True)]
         params = cast(tuple[Unpack[Tin]], tuple(result))
         if return_signal:
+            delta = torch.stack(updates, dim=1).to(j.dtype)
             y_approx = (y + (j @ delta.unsqueeze(-1)).squeeze(-1)).mT.reshape(input_signal.shape)
             return params, y_approx
         return params

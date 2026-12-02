@@ -248,6 +248,29 @@ class TestDifferentiableDictionaryMatchOp:
             low_error = (result_k[low_region] - prior_k[low_region]).abs().mean()
             assert high_error < low_error
 
+    def test_return_signal_respects_real_parameters(self) -> None:
+        """The linearized signal uses the same real update as the reported parameter."""
+        columns = torch.tensor([[1 + 1j, 1j], [1, 1 + 1j], [2j, 1]], dtype=torch.complex128)
+
+        def model(amplitude: torch.Tensor, relaxation: torch.Tensor) -> tuple[torch.Tensor]:
+            return (columns[:, 0, None] * amplitude + columns[:, 1, None] * relaxation,)
+
+        op = DifferentiableDictionaryMatchOp(model)
+        op.append(torch.tensor([1 + 0.5j], dtype=torch.complex128), torch.tensor([0.3], dtype=torch.float64))
+        signal = torch.tensor([[1j], [2 - 1j], [1 - 1j]], dtype=torch.complex128).requires_grad_()
+        (amplitude, relaxation), fitted = op(signal, return_signal=True)
+
+        expected = torch.linalg.lstsq(columns, signal).solution[:, 0]
+        torch.testing.assert_close(amplitude[0], expected[0])
+        torch.testing.assert_close(relaxation[0], expected[1].real)
+        torch.testing.assert_close(fitted, model(amplitude, relaxation)[0])
+
+        def fit(data: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+            (amplitude, relaxation), fitted = op(data, return_signal=True)
+            return amplitude, relaxation, fitted
+
+        torch.autograd.gradcheck(fit, (signal,))
+
     def test_refinement_with_offgrid_target(self) -> None:
         """Test refinement between two points with scaling!= 1"""
         rng = RandomGenerator(2)
