@@ -4,6 +4,7 @@ import pytest
 import torch
 from mr2.operators import LookupTableOp
 from mr2.operators.SignalModel import SignalModel
+from mr2.utils.interpolate import _interp_along_axis
 
 
 class DummySignalModel(SignalModel[torch.Tensor, torch.Tensor, torch.Tensor]):
@@ -105,3 +106,44 @@ def test_lookup_table_op_autograd() -> None:
     torch.testing.assert_close(result, expected_result, atol=5e-5, rtol=5e-5)
     for gradient, expected_gradient in zip(gradients, expected_gradients, strict=True):
         torch.testing.assert_close(gradient, expected_gradient, atol=2e-3, rtol=2e-3)
+
+
+@pytest.mark.parametrize('dtype', [torch.float32, torch.complex64])
+def test_lookup_table_op_matches_iterative_interpolation(dtype: torch.dtype) -> None:
+    """The two-axis path preserves values, reverse gradients, and JVPs."""
+    generator = torch.Generator().manual_seed(0)
+    table = torch.randn(2, 5, 4, 5, dtype=dtype, generator=generator, requires_grad=True)
+
+    def model(_x: torch.Tensor, scale: torch.Tensor, _y: torch.Tensor) -> tuple[torch.Tensor]:
+        return (scale * table,)
+
+    operator = LookupTableOp(model, ((0.0, 4.0, 4), (0.0, 5.0, 5)), index_of_scaling_parameter=1)
+    # Construction uses linspace, but interpolation works with stored nonuniform axes.
+    x_axis = torch.tensor([0.0, 0.5, 2.0, 4.0])
+    y_axis = torch.tensor([0.0, 1.0, 1.5, 3.0, 5.0])
+    operator._grid_axes[0] = x_axis
+    operator._grid_axes[1] = y_axis
+
+    def reference(x: torch.Tensor, scale: torch.Tensor, y: torch.Tensor) -> tuple[torch.Tensor]:
+        x, scale, y = torch.broadcast_tensors(x, scale, y)
+        samples = table.permute(2, 3, 0, 1).expand(x.numel(), 4, 5, 2, 5)
+        along_x = _interp_along_axis(x.flatten(), x_axis, samples, axis=1)
+        along_y = _interp_along_axis(y.flatten(), y_axis, along_x, axis=1)
+        return (scale * along_y.reshape(*x.shape, 2, 5).movedim((-2, -1), (0, 1)),)
+
+    # Both axes cover queries below, on, between, and above their knots.
+    x = torch.tensor([[-1.0], [0.0], [0.5], [1.0], [4.0], [6.0]], requires_grad=True)
+    y = torch.tensor([[-1.0, 0.0, 1.5, 2.0, 5.0, 6.0]], requires_grad=True)
+    scale = torch.tensor([[[0.5]], [[2.0]]], requires_grad=True)
+    inputs = (x, scale, y)
+    tangents = tuple(torch.randn(p.shape, generator=generator) for p in inputs)
+
+    (result,), (jvp,), *_ = torch.func.jvp(operator, inputs, tangents)
+    (expected,), (expected_jvp,), *_ = torch.func.jvp(reference, inputs, tangents)
+    torch.testing.assert_close(result, expected)
+    torch.testing.assert_close(jvp, expected_jvp)
+
+    cotangent = torch.randn(result.shape, dtype=dtype, generator=generator)
+    gradients = torch.autograd.grad(result, (*inputs, table), cotangent)
+    expected_gradients = torch.autograd.grad(expected, (*inputs, table), cotangent)
+    torch.testing.assert_close(gradients, expected_gradients, atol=2e-5, rtol=1e-5)

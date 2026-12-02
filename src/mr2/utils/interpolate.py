@@ -9,6 +9,21 @@ from torchnd import linear_interpolation_nd, nearest_interpolation_nd
 from mr2.utils.reshape import normalize_index, normalize_indices, unsqueeze_right
 
 
+def _interpolation_bracket(x: torch.Tensor, xp: torch.Tensor, dtype: torch.dtype) -> tuple[torch.Tensor, torch.Tensor]:
+    x_clamped = torch.clamp(x, min=xp[0], max=xp[-1])
+    upper = torch.searchsorted(xp, x_clamped).clamp(1, len(xp) - 1)
+    x0 = xp[upper - 1]
+    x1 = xp[upper]
+    return upper, ((x_clamped - x0) / (x1 - x0)).to(dtype.to_real())
+
+
+def _lerp_samples(y0: torch.Tensor, y1: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+    if y0.is_complex():
+        # torch.lerp does not support vectorized complex interpolation with real-valued weights.
+        return y0 + weight * (y1 - y0)
+    return torch.lerp(y0, y1, weight)
+
+
 def _interp_along_axis(x: torch.Tensor, xp: torch.Tensor, fp: torch.Tensor, axis: int = 0) -> torch.Tensor:
     """One-dimensional linear interpolation of tensor-valued samples along a chosen axis.
 
@@ -47,12 +62,7 @@ def _interp_along_axis(x: torch.Tensor, xp: torch.Tensor, fp: torch.Tensor, axis
     if n_samples != len(xp):
         raise ValueError(f'Length mismatch: xp has length {len(xp)}, but fp.shape[{axis}] = {n_samples}.')
 
-    x_clamped = torch.clamp(x, min=xp[0], max=xp[-1])
-    idx = torch.searchsorted(xp, x_clamped).clamp(1, len(xp) - 1)
-    x0 = xp[idx - 1]
-    x1 = xp[idx]
-    weight = (x_clamped - x0) / (x1 - x0)
-    weight = weight.to(fp.dtype.to_real())
+    idx, weight = _interpolation_bracket(x, xp, fp.dtype)
 
     context_shape = torch.broadcast_shapes(x.shape, fp.shape[:axis])
     trailing_shape = fp.shape[axis + 1 :]
@@ -64,10 +74,7 @@ def _interp_along_axis(x: torch.Tensor, xp: torch.Tensor, fp: torch.Tensor, axis
     y0 = torch.take_along_dim(fp, gather_idx - 1, dim=sample_dim).squeeze(sample_dim)
     y1 = torch.take_along_dim(fp, gather_idx, dim=sample_dim).squeeze(sample_dim)
     weight = unsqueeze_right(weight.broadcast_to(context_shape), len(trailing_shape))
-    if y0.is_complex():
-        # torch.lerp does not support vectorized complex interpolation with real-valued weights.
-        return y0 + weight * (y1 - y0)
-    return torch.lerp(y0, y1, weight)
+    return _lerp_samples(y0, y1, weight)
 
 
 def interp(

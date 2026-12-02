@@ -9,7 +9,7 @@ import torch
 from typing_extensions import TypeVarTuple, Unpack
 
 from mr2.operators.Operator import Operator
-from mr2.utils.interpolate import _interp_along_axis
+from mr2.utils.interpolate import _interp_along_axis, _interpolation_bracket, _lerp_samples
 from mr2.utils.reshape import normalize_index, unsqueeze_right
 from mr2.utils.TensorList import TensorList
 
@@ -141,11 +141,13 @@ class LookupTableOp(Operator[Unpack[Tin], tuple[torch.Tensor,]]):
 
         flattened_parameters = tuple(p.flatten() for p in lookup_parameters)
         scale_flat = None if scale is None else scale.flatten()
-        n_points = flattened_parameters[0].numel()
-        result_flat = self._lut.unsqueeze(0).expand(n_points, *self._lut.shape)
-
-        for query, axis in zip(flattened_parameters, self._grid_axes, strict=True):
-            result_flat = _interp_along_axis(query, axis, result_flat, axis=1)
+        if self._n_lookup_parameters == 2:
+            result_flat = self._interpolate_2d(*flattened_parameters)
+        else:
+            n_points = flattened_parameters[0].numel()
+            result_flat = self._lut.unsqueeze(0).expand(n_points, *self._lut.shape)
+            for query, axis in zip(flattened_parameters, self._grid_axes, strict=True):
+                result_flat = _interp_along_axis(query, axis, result_flat, axis=1)
 
         if scale_flat is not None:
             result_flat = unsqueeze_right(scale_flat, self._value_ndim) * result_flat
@@ -158,3 +160,15 @@ class LookupTableOp(Operator[Unpack[Tin], tuple[torch.Tensor,]]):
                 tuple(range(self._value_ndim)),
             ).contiguous()
         return (result,)
+
+    def _interpolate_2d(self, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+        x1, x_weight = _interpolation_bracket(x, self._grid_axes[0], self._lut.dtype)
+        y1, y_weight = _interpolation_bracket(y, self._grid_axes[1], self._lut.dtype)
+        x0, y0 = x1 - 1, y1 - 1
+        x_weight = unsqueeze_right(x_weight, self._value_ndim)
+        y_weight = unsqueeze_right(y_weight, self._value_ndim)
+
+        # Keep the axis order of the iterative path while gathering only the four corners.
+        lower = _lerp_samples(self._lut[x0, y0], self._lut[x1, y0], x_weight)
+        upper = _lerp_samples(self._lut[x0, y1], self._lut[x1, y1], x_weight)
+        return _lerp_samples(lower, upper, y_weight)
