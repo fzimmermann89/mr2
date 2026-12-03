@@ -4,6 +4,7 @@ import pytest
 import torch
 from mr2.operators import LookupTableOp
 from mr2.operators.SignalModel import SignalModel
+from mr2.utils.interpolate import _interp_along_axis
 
 
 class DummySignalModel(SignalModel[torch.Tensor, torch.Tensor, torch.Tensor]):
@@ -105,3 +106,52 @@ def test_lookup_table_op_autograd() -> None:
     torch.testing.assert_close(result, expected_result, atol=5e-5, rtol=5e-5)
     for gradient, expected_gradient in zip(gradients, expected_gradients, strict=True):
         torch.testing.assert_close(gradient, expected_gradient, atol=2e-3, rtol=2e-3)
+
+
+@pytest.mark.parametrize('dtype', [torch.float32, torch.complex64])
+@pytest.mark.parametrize('n_axes', [1, 2, 3, 4, 5])
+@pytest.mark.parametrize('device', ['cpu', pytest.param('cuda', marks=pytest.mark.cuda)])
+def test_lookup_table_op_matches_iterative_interpolation(dtype: torch.dtype, n_axes: int, device: str) -> None:
+    """The lookup preserves values, reverse gradients, and JVPs across grid dimensions."""
+    generator = torch.Generator().manual_seed(0)
+    x_axis = torch.tensor([0.0, 0.5, 2.0, 4.0])
+    y_axis = torch.tensor([0.0, 1.0, 1.5, 3.0, 5.0])
+    axes = tuple((x_axis, y_axis)[dim % 2] for dim in range(n_axes))
+    grid_shape = tuple(len(axis) for axis in axes)
+    table = torch.randn(2, 5, *grid_shape, dtype=dtype, generator=generator).to(device).requires_grad_()
+
+    def model(_x: torch.Tensor, scale: torch.Tensor, *_queries: torch.Tensor) -> tuple[torch.Tensor]:
+        return (scale.to(device) * table,)
+
+    ranges = tuple((float(axis[0]), float(axis[-1]), len(axis)) for axis in axes)
+    operator = LookupTableOp(model, ranges, index_of_scaling_parameter=1)
+    # Construction uses linspace, but interpolation works with stored nonuniform axes.
+    axes = tuple(axis.to(device) for axis in axes)
+    for dim, axis in enumerate(axes):
+        operator._grid_axes[dim] = axis
+
+    def reference(*parameters: torch.Tensor) -> tuple[torch.Tensor]:
+        x, scale, *other_queries = torch.broadcast_tensors(*parameters)
+        samples = table.movedim((0, 1), (-2, -1)).unsqueeze(0)
+        result = samples.expand(x.numel(), *samples.shape[1:])
+        for query, axis in zip((x, *other_queries), axes, strict=True):
+            result = _interp_along_axis(query.flatten(), axis, result, axis=1)
+        return (scale * result.reshape(*x.shape, 2, 5).movedim((-2, -1), (0, 1)),)
+
+    # Both axes cover queries below, on, between, and above their knots.
+    x = torch.tensor([[-1.0], [0.0], [0.5], [1.0], [4.0], [6.0]])
+    y = torch.tensor([[-1.0, 0.0, 1.5, 2.0, 5.0, 6.0]])
+    queries = tuple((x, y)[dim % 2].roll(dim).to(device).requires_grad_() for dim in range(n_axes))
+    scale = torch.tensor([[[0.5]], [[2.0]]], device=device, requires_grad=True)
+    inputs = (queries[0], scale, *queries[1:])
+    tangents = tuple(torch.randn(p.shape, generator=generator).to(device) for p in inputs)
+
+    (result,), (jvp,), *_ = torch.func.jvp(operator, inputs, tangents)
+    (expected,), (expected_jvp,), *_ = torch.func.jvp(reference, inputs, tangents)
+    torch.testing.assert_close(result, expected)
+    torch.testing.assert_close(jvp, expected_jvp)
+
+    cotangent = torch.randn(result.shape, dtype=dtype, generator=generator).to(device)
+    gradients = torch.autograd.grad(result, (*inputs, table), cotangent)
+    expected_gradients = torch.autograd.grad(expected, (*inputs, table), cotangent)
+    torch.testing.assert_close(gradients, expected_gradients, atol=2e-5, rtol=1e-5)
