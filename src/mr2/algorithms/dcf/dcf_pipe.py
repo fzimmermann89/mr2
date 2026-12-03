@@ -79,6 +79,9 @@ def dcf_pipe(
     sample_shape = traj.shape[-3:]
     options = {'eps': 1e-6, 'upsampfac': 2.0, 'modeord': 0}
     options['gpu_spreadinterponly' if traj.is_cuda else 'spreadinterponly'] = 1
+    if not traj.is_cuda:
+        # FINUFFT rejects tolerances below its error estimate; here eps only selects the kernel.
+        options.update(allow_tol_too_small=1, showwarn=0)
     scale = traj.new_tensor([2 * torch.pi / size for size in sizes])[:, None]
     complex_dtype = torch.complex128 if traj.dtype == torch.float64 else torch.complex64
     results = []

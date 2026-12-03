@@ -9,7 +9,7 @@ import torch
 from typing_extensions import TypeVarTuple, Unpack
 
 from mr2.operators.Operator import Operator
-from mr2.utils.interpolate import _interp_along_axis
+from mr2.utils.interpolate import _interp_rectilinear
 from mr2.utils.reshape import normalize_index, unsqueeze_right
 from mr2.utils.TensorList import TensorList
 
@@ -141,11 +141,7 @@ class LookupTableOp(Operator[Unpack[Tin], tuple[torch.Tensor,]]):
 
         flattened_parameters = tuple(p.flatten() for p in lookup_parameters)
         scale_flat = None if scale is None else scale.flatten()
-        n_points = flattened_parameters[0].numel()
-        result_flat = self._lut.unsqueeze(0).expand(n_points, *self._lut.shape)
-
-        for query, axis in zip(flattened_parameters, self._grid_axes, strict=True):
-            result_flat = _interp_along_axis(query, axis, result_flat, axis=1)
+        result_flat = _interp_rectilinear(flattened_parameters, self._grid_axes, self._lut)
 
         if scale_flat is not None:
             result_flat = unsqueeze_right(scale_flat, self._value_ndim) * result_flat

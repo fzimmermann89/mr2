@@ -9,6 +9,21 @@ from torchnd import linear_interpolation_nd, nearest_interpolation_nd
 from mr2.utils.reshape import normalize_index, normalize_indices, unsqueeze_right
 
 
+def _interpolation_bracket(x: torch.Tensor, xp: torch.Tensor, dtype: torch.dtype) -> tuple[torch.Tensor, torch.Tensor]:
+    x_clamped = torch.clamp(x, min=xp[0], max=xp[-1])
+    upper = torch.searchsorted(xp, x_clamped).clamp(1, len(xp) - 1)
+    x0 = xp[upper - 1]
+    x1 = xp[upper]
+    return upper, ((x_clamped - x0) / (x1 - x0)).to(dtype.to_real())
+
+
+def _lerp_samples(y0: torch.Tensor, y1: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+    if y0.is_complex():
+        # torch.lerp does not support vectorized complex interpolation with real-valued weights.
+        return y0 + weight * (y1 - y0)
+    return torch.lerp(y0, y1, weight)
+
+
 def _interp_along_axis(x: torch.Tensor, xp: torch.Tensor, fp: torch.Tensor, axis: int = 0) -> torch.Tensor:
     """One-dimensional linear interpolation of tensor-valued samples along a chosen axis.
 
@@ -47,12 +62,7 @@ def _interp_along_axis(x: torch.Tensor, xp: torch.Tensor, fp: torch.Tensor, axis
     if n_samples != len(xp):
         raise ValueError(f'Length mismatch: xp has length {len(xp)}, but fp.shape[{axis}] = {n_samples}.')
 
-    x_clamped = torch.clamp(x, min=xp[0], max=xp[-1])
-    idx = torch.searchsorted(xp, x_clamped).clamp(1, len(xp) - 1)
-    x0 = xp[idx - 1]
-    x1 = xp[idx]
-    weight = (x_clamped - x0) / (x1 - x0)
-    weight = weight.to(fp.dtype.to_real())
+    idx, weight = _interpolation_bracket(x, xp, fp.dtype)
 
     context_shape = torch.broadcast_shapes(x.shape, fp.shape[:axis])
     trailing_shape = fp.shape[axis + 1 :]
@@ -64,10 +74,61 @@ def _interp_along_axis(x: torch.Tensor, xp: torch.Tensor, fp: torch.Tensor, axis
     y0 = torch.take_along_dim(fp, gather_idx - 1, dim=sample_dim).squeeze(sample_dim)
     y1 = torch.take_along_dim(fp, gather_idx, dim=sample_dim).squeeze(sample_dim)
     weight = unsqueeze_right(weight.broadcast_to(context_shape), len(trailing_shape))
-    if y0.is_complex():
-        # torch.lerp does not support vectorized complex interpolation with real-valued weights.
-        return y0 + weight * (y1 - y0)
-    return torch.lerp(y0, y1, weight)
+    return _lerp_samples(y0, y1, weight)
+
+
+def _interp_rectilinear(
+    queries: Sequence[torch.Tensor], axes: Sequence[torch.Tensor], values: torch.Tensor
+) -> torch.Tensor:
+    """Interpolate tensor-valued samples at paired coordinates on a rectilinear grid.
+
+    Each axis must be strictly increasing and have at least two knots. Each
+    query tensor is a vector of the same length, one coordinate per point.
+    The sample tensor has leading grid dimensions in axis order. The result
+    has a leading query dimension followed by the trailing sample dimensions.
+    Queries outside an axis are clamped to its endpoints.
+    """
+    if len(axes) == 1:
+        (query,) = queries
+        return _interp_along_axis(query, axes[0], values)
+
+    value_ndim = values.ndim - len(axes)
+    (x_upper_idx, weight_x), (y_upper_idx, weight_y), *remaining = [
+        _interpolation_bracket(query, axis, values.dtype) for query, axis in zip(queries, axes, strict=True)
+    ]
+    # Broadcast the indices across the corners of the remaining axes.
+    x_upper_idx = unsqueeze_right(x_upper_idx, len(remaining))
+    y_upper_idx = unsqueeze_right(y_upper_idx, len(remaining))
+    x_lower_idx, y_lower_idx = x_upper_idx - 1, y_upper_idx - 1
+    indices = []
+    for dim, (upper_idx, _) in enumerate(remaining):
+        index_shape = [upper_idx.numel(), *([1] * len(remaining))]
+        index_shape[dim + 1] = 2
+        indices.append(torch.stack((upper_idx - 1, upper_idx), dim=1).reshape(index_shape))
+
+    # Gather one slice per corner of the first pair, then reduce that pair in grid order.
+    weight_x = unsqueeze_right(weight_x, len(remaining) + value_ndim)
+    weight_y = unsqueeze_right(weight_y, len(remaining) + value_ndim)
+    lower = _lerp_samples(
+        values[(x_lower_idx, y_lower_idx, *indices)], values[(x_upper_idx, y_lower_idx, *indices)], weight_x
+    )
+    upper = _lerp_samples(
+        values[(x_lower_idx, y_upper_idx, *indices)], values[(x_upper_idx, y_upper_idx, *indices)], weight_x
+    )
+    corners = _lerp_samples(lower, upper, weight_y)
+
+    # Reduce each pair in grid order to match the iterative interpolation.
+    for dim in range(0, len(remaining) - 1, 2):
+        lower, upper = corners.unbind(dim=1)
+        first_weight = unsqueeze_right(remaining[dim][1], lower.ndim - 1)
+        lower, upper = _lerp_samples(lower, upper, first_weight).unbind(dim=1)
+        second_weight = unsqueeze_right(remaining[dim + 1][1], lower.ndim - 1)
+        corners = _lerp_samples(lower, upper, second_weight)
+
+    if len(remaining) % 2:
+        lower, upper = corners.unbind(dim=1)
+        corners = _lerp_samples(lower, upper, unsqueeze_right(remaining[-1][1], value_ndim))
+    return corners
 
 
 def interp(
