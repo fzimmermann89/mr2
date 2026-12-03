@@ -18,6 +18,7 @@ from mr2.data.SpatialDimension import SpatialDimension
 from mr2.operators.LinearOperator import LinearOperator
 from mr2.operators.PCACompressionOp import PCACompressionOp
 from mr2.utils import normalize_index, unsqueeze_right
+from mr2.utils._finufft import _finufft_eps
 from mr2.utils.typing import HasTensorData
 
 
@@ -30,7 +31,7 @@ class NonUniformFastFourierOp(LinearOperator, adjoint_as_backward=True):
         recon_matrix: SpatialDimension[int] | Sequence[int],
         encoding_matrix: SpatialDimension[int] | Sequence[int],
         traj: KTrajectory,
-        oversampling: float = 2.0,
+        oversampling: float = 0.0,
     ) -> None:
         """Initialize Non-Uniform Fast Fourier Operator.
 
@@ -57,8 +58,11 @@ class NonUniformFastFourierOp(LinearOperator, adjoint_as_backward=True):
             The k-space trajectories where the frequencies are sampled.
         oversampling
             Oversampling used for interpolation in non-uniform FFTs.
-            On GPU, 2.0 uses an optimized kernel, any value > 1.0 will work.
-            On CPU, there are kernels for 2.0 and 1.25. The latter saves memory. Set to 0.0 for automatic selection.
+            On CPU, the default 0.0 selects the factor automatically; explicit values are 2.0 and 1.25.
+            On GPU, 0.0 uses 2.0 for compatibility with older cuFINUFFT versions.
+            A factor of 2.0 uses an optimized GPU kernel; any value > 1.0 will work.
+            On FINUFFT >= 2.6, explicit 1.25 uses a tolerance of at least 2e-5 for
+            single-precision CPU calculations.
         """
         super().__init__()
 
@@ -224,7 +228,7 @@ class NonUniformFastFourierOp(LinearOperator, adjoint_as_backward=True):
         """
         if len(self._direction_zyx):
             if x.device.type == 'cpu' and self.oversampling not in (0.0, 1.25, 2.0):
-                raise ValueError('Only oversampling 1.25 and 2.0 are supported on CPU')
+                raise ValueError('Only oversampling 0.0, 1.25, and 2.0 are supported on CPU')
             elif x.device.type not in ('cuda', 'cpu'):
                 raise ValueError('Only CPU and CUDA are supported')
             if not x.is_complex():
@@ -241,7 +245,9 @@ class NonUniformFastFourierOp(LinearOperator, adjoint_as_backward=True):
             x = x.flatten(start_dim=1, end_dim=-len(self._direction_zyx) - 1)
             # cufinufft needs c contiguous, otherwise it warns.
             x = x.contiguous()
-            x = torch.vmap(partial(finufft_type2, upsampfac=self.oversampling, modeord=0, isign=-1))(self._omega, x)
+            oversampling = self.oversampling if x.device.type == 'cpu' else self.oversampling or 2.0
+            eps = _finufft_eps(x, self._im_size, self.oversampling)
+            x = torch.vmap(partial(finufft_type2, eps=eps, upsampfac=oversampling, modeord=0, isign=-1))(self._omega, x)
             x = x * self.scale
             shape_210 = [self._traj_broadcast_shape[i] for i in self._dimension_210]
             x = x.reshape(*unflatten_shape, *shape_210)
@@ -266,7 +272,7 @@ class NonUniformFastFourierOp(LinearOperator, adjoint_as_backward=True):
         """
         if len(self._direction_zyx):
             if x.device.type == 'cpu' and self.oversampling not in (0.0, 1.25, 2.0):
-                raise ValueError('Only oversampling 1.25 and 2.0 are supported on CPU')
+                raise ValueError('Only oversampling 0.0, 1.25, and 2.0 are supported on CPU')
             elif x.device.type not in ('cuda', 'cpu'):
                 raise ValueError('Only CPU and CUDA are supported')
             if not x.is_complex():
@@ -283,8 +289,10 @@ class NonUniformFastFourierOp(LinearOperator, adjoint_as_backward=True):
             x = x.flatten(start_dim=1, end_dim=-len(self._dimension_210) - 1).flatten(start_dim=2)
             # cufinufft needs c contiguous, otherwise it warns.
             x = x.contiguous()
+            oversampling = self.oversampling if x.device.type == 'cpu' else self.oversampling or 2.0
+            eps = _finufft_eps(x, self._im_size, self.oversampling)
             x = torch.vmap(
-                partial(finufft_type1, upsampfac=self.oversampling, modeord=0, isign=1, output_shape=self._im_size)
+                partial(finufft_type1, eps=eps, upsampfac=oversampling, modeord=0, isign=1, output_shape=self._im_size)
             )(self._omega, x)
             x = x * self.scale
 
@@ -375,7 +383,8 @@ def gram_nufft_kernel(
         raise ValueError('Only real weights are supported')
     # Instead of doing one adjoint nufft with double the recon size in all dimensions,
     # we do two adjoint nuffts per dimensions, saving a lot of memory.
-    adjnufft = torch.vmap(partial(finufft_type1, modeord=0, isign=1, output_shape=recon_shape))
+    eps = _finufft_eps(weight, recon_shape)
+    adjnufft = torch.vmap(partial(finufft_type1, eps=eps, modeord=0, isign=1, output_shape=recon_shape))
 
     kernel = torch.zeros(
         *weight.shape[:2], *[r * 2 for r in recon_shape], dtype=weight.dtype.to_complex(), device=weight.device

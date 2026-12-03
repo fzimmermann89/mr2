@@ -61,6 +61,50 @@ def test_non_uniform_fast_fourier_op_real_input() -> None:
         torch.testing.assert_close(actual, expected)
 
 
+@pytest.mark.parametrize('ndim', [1, 2, 3])
+@pytest.mark.parametrize('dtype', [torch.float32, torch.float64])
+@pytest.mark.parametrize('oversampling', [0.0, 1.25, 2.0])
+@pytest.mark.parametrize('adjoint', [False, True], ids=['forward', 'adjoint'])
+def test_non_uniform_fast_fourier_op_oversampling(
+    ndim: int, dtype: torch.dtype, oversampling: float, adjoint: bool
+) -> None:
+    """Automatic and explicit factors agree with the FFT on a Cartesian grid."""
+    size = 16 if ndim == 3 else 32
+    spatial_shape = (1,) * (3 - ndim) + (size,) * ndim
+    coordinates = torch.meshgrid(*[torch.arange(-size // 2, size // 2, dtype=dtype)] * ndim, indexing='ij')
+    axes = [coordinate.reshape(1, 1, *spatial_shape) for coordinate in coordinates]
+    trajectory = KTrajectory(
+        kz=axes[0] if ndim == 3 else torch.zeros(1, 1, 1, 1, 1, dtype=dtype),
+        ky=axes[-2] if ndim >= 2 else torch.zeros(1, 1, 1, 1, 1, dtype=dtype),
+        kx=axes[-1],
+    )
+    direction = tuple(range(-ndim, 0))
+    nufft = NonUniformFastFourierOp(
+        (-3, -2, -1) if ndim == 3 else (-2, -1) if ndim == 2 else (-1,),
+        (size,) * ndim,
+        (size,) * ndim,
+        trajectory,
+        oversampling,
+    )
+    fft = FastFourierOp(dim=direction)
+    complex_dtype = torch.complex64 if dtype == torch.float32 else torch.complex128
+    data = torch.randn((1, 2, *spatial_shape), dtype=complex_dtype, generator=torch.Generator().manual_seed(0))
+    actual = nufft.adjoint(data)[0] if adjoint else nufft(data)[0]
+    expected = fft.adjoint(data)[0] if adjoint else fft(data)[0]
+    assert actual.shape == expected.shape
+    assert (actual - expected).norm() / expected.norm() < (1e-3 if dtype == torch.float32 else 1e-5)
+
+
+@pytest.mark.parametrize('adjoint', [False, True], ids=['forward', 'adjoint'])
+def test_non_uniform_fast_fourier_op_invalid_cpu_oversampling(adjoint: bool) -> None:
+    """Unsupported explicit CPU factors fail in both transform directions."""
+    operator = create_time_varying_2d_nufft_op(n_timepoints=1, image_shape=(4, 4))
+    operator.oversampling = 1.5
+    data = RandomGenerator(seed=0).complex64_tensor((1, 1, 1, 4, 4))
+    with pytest.raises(ValueError, match='Only oversampling'):
+        operator.adjoint(data) if adjoint else operator(data)
+
+
 @COMMON_MR_TRAJECTORIES
 def test_non_uniform_fast_fourier_op_fwd_adj_property(
     img_shape, k_shape, nkx, nky, nkz, type_kx, type_ky, type_kz, type_k0, type_k1, type_k2

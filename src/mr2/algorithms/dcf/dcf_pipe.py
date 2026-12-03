@@ -8,6 +8,7 @@ from typing import cast
 import torch
 from pytorch_finufft.functional import finufft_type1, finufft_type2
 
+from mr2.utils._finufft import _FINUFFT_HAS_TOL_CHECK
 from mr2.utils.reshape import unsqueeze_at
 
 
@@ -52,6 +53,7 @@ def dcf_pipe(
     Notes
     -----
     Trajectory gradients are not supported by the FINUFFT spread-only backend.
+    The tolerance selects the spreading kernel rather than a NUFFT accuracy target.
 
     References
     ----------
@@ -79,6 +81,9 @@ def dcf_pipe(
     sample_shape = traj.shape[-3:]
     options = {'eps': 1e-6, 'upsampfac': 2.0, 'modeord': 0}
     options['gpu_spreadinterponly' if traj.is_cuda else 'spreadinterponly'] = 1
+    # eps sets the kernel here; no FFT or deconvolution is performed.
+    if traj.device.type == 'cpu' and _FINUFFT_HAS_TOL_CHECK:
+        options.update(allow_tol_too_small=1, showwarn=0)
     scale = traj.new_tensor([2 * torch.pi / size for size in sizes])[:, None]
     complex_dtype = torch.complex128 if traj.dtype == torch.float64 else torch.complex64
     results = []
