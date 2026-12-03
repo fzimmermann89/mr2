@@ -93,33 +93,37 @@ def _interp_rectilinear(
         return _interp_along_axis(query, axes[0], values)
 
     value_ndim = values.ndim - len(axes)
-    (x1, weight_x), (y1, weight_y), *remaining = [
+    (x_upper_idx, weight_x), (y_upper_idx, weight_y), *remaining = [
         _interpolation_bracket(query, axis, values.dtype) for query, axis in zip(queries, axes, strict=True)
     ]
     # Broadcast the indices across the corners of the remaining axes.
-    x1 = unsqueeze_right(x1, len(remaining))
-    y1 = unsqueeze_right(y1, len(remaining))
-    x0, y0 = x1 - 1, y1 - 1
+    x_upper_idx = unsqueeze_right(x_upper_idx, len(remaining))
+    y_upper_idx = unsqueeze_right(y_upper_idx, len(remaining))
+    x_lower_idx, y_lower_idx = x_upper_idx - 1, y_upper_idx - 1
     indices = []
-    for dim, (upper, _) in enumerate(remaining):
-        index_shape = [upper.numel(), *([1] * len(remaining))]
+    for dim, (upper_idx, _) in enumerate(remaining):
+        index_shape = [upper_idx.numel(), *([1] * len(remaining))]
         index_shape[dim + 1] = 2
-        indices.append(torch.stack((upper - 1, upper), dim=1).reshape(index_shape))
+        indices.append(torch.stack((upper_idx - 1, upper_idx), dim=1).reshape(index_shape))
 
-    # Interpolate the first pair as the corners are gathered to limit peak memory.
+    # Gather one slice per corner of the first pair, then reduce that pair in grid order.
     weight_x = unsqueeze_right(weight_x, len(remaining) + value_ndim)
     weight_y = unsqueeze_right(weight_y, len(remaining) + value_ndim)
-    lower = _lerp_samples(values[(x0, y0, *indices)], values[(x1, y0, *indices)], weight_x)
-    upper = _lerp_samples(values[(x0, y1, *indices)], values[(x1, y1, *indices)], weight_x)
+    lower = _lerp_samples(
+        values[(x_lower_idx, y_lower_idx, *indices)], values[(x_upper_idx, y_lower_idx, *indices)], weight_x
+    )
+    upper = _lerp_samples(
+        values[(x_lower_idx, y_upper_idx, *indices)], values[(x_upper_idx, y_upper_idx, *indices)], weight_x
+    )
     corners = _lerp_samples(lower, upper, weight_y)
 
     # Reduce each pair in grid order to match the iterative interpolation.
     for dim in range(0, len(remaining) - 1, 2):
-        lower_x, upper_x = corners.unbind(dim=1)
-        weight_x = unsqueeze_right(remaining[dim][1], lower_x.ndim - 1)
-        lower_y, upper_y = _lerp_samples(lower_x, upper_x, weight_x).unbind(dim=1)
-        weight_y = unsqueeze_right(remaining[dim + 1][1], lower_y.ndim - 1)
-        corners = _lerp_samples(lower_y, upper_y, weight_y)
+        lower, upper = corners.unbind(dim=1)
+        first_weight = unsqueeze_right(remaining[dim][1], lower.ndim - 1)
+        lower, upper = _lerp_samples(lower, upper, first_weight).unbind(dim=1)
+        second_weight = unsqueeze_right(remaining[dim + 1][1], lower.ndim - 1)
+        corners = _lerp_samples(lower, upper, second_weight)
 
     if len(remaining) % 2:
         lower, upper = corners.unbind(dim=1)
