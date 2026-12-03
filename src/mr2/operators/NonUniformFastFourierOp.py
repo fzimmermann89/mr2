@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from functools import partial
 from itertools import product
 from types import EllipsisType
-from typing import Literal
+from typing import Any, Literal
 
 import einops
 import numpy as np
@@ -19,6 +19,9 @@ from mr2.operators.LinearOperator import LinearOperator
 from mr2.operators.PCACompressionOp import PCACompressionOp
 from mr2.utils import normalize_index, unsqueeze_right
 from mr2.utils.typing import HasTensorData
+
+# FINUFFT rejects tolerances below its error estimate, e.g., the default 1e-6 in single precision.
+_CPU_OPTIONS: dict[str, Any] = {'allow_tol_too_small': 1, 'showwarn': 0}
 
 
 class NonUniformFastFourierOp(LinearOperator, adjoint_as_backward=True):
@@ -241,7 +244,10 @@ class NonUniformFastFourierOp(LinearOperator, adjoint_as_backward=True):
             x = x.flatten(start_dim=1, end_dim=-len(self._direction_zyx) - 1)
             # cufinufft needs c contiguous, otherwise it warns.
             x = x.contiguous()
-            x = torch.vmap(partial(finufft_type2, upsampfac=self.oversampling, modeord=0, isign=-1))(self._omega, x)
+            options = _CPU_OPTIONS if x.device.type == 'cpu' else {}
+            x = torch.vmap(partial(finufft_type2, upsampfac=self.oversampling, modeord=0, isign=-1, **options))(
+                self._omega, x
+            )
             x = x * self.scale
             shape_210 = [self._traj_broadcast_shape[i] for i in self._dimension_210]
             x = x.reshape(*unflatten_shape, *shape_210)
@@ -283,8 +289,16 @@ class NonUniformFastFourierOp(LinearOperator, adjoint_as_backward=True):
             x = x.flatten(start_dim=1, end_dim=-len(self._dimension_210) - 1).flatten(start_dim=2)
             # cufinufft needs c contiguous, otherwise it warns.
             x = x.contiguous()
+            options = _CPU_OPTIONS if x.device.type == 'cpu' else {}
             x = torch.vmap(
-                partial(finufft_type1, upsampfac=self.oversampling, modeord=0, isign=1, output_shape=self._im_size)
+                partial(
+                    finufft_type1,
+                    upsampfac=self.oversampling,
+                    modeord=0,
+                    isign=1,
+                    output_shape=self._im_size,
+                    **options,
+                )
             )(self._omega, x)
             x = x * self.scale
 
@@ -375,7 +389,8 @@ def gram_nufft_kernel(
         raise ValueError('Only real weights are supported')
     # Instead of doing one adjoint nufft with double the recon size in all dimensions,
     # we do two adjoint nuffts per dimensions, saving a lot of memory.
-    adjnufft = torch.vmap(partial(finufft_type1, modeord=0, isign=1, output_shape=recon_shape))
+    options = _CPU_OPTIONS if weight.device.type == 'cpu' else {}
+    adjnufft = torch.vmap(partial(finufft_type1, modeord=0, isign=1, output_shape=recon_shape, **options))
 
     kernel = torch.zeros(
         *weight.shape[:2], *[r * 2 for r in recon_shape], dtype=weight.dtype.to_complex(), device=weight.device
