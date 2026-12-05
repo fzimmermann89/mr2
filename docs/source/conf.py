@@ -190,7 +190,7 @@ html_context = {
     'build_info': build_info,
 }
 toc_object_entries_show_parents = 'hide'
-python_maximum_signature_line_length = 88
+python_maximum_signature_line_length = 120
 linkcode_blob = html_context['github_version']
 linkcode_link_text = '[source]'
 default_role = 'py:obj'
@@ -393,22 +393,11 @@ def object_description_function_repr_overwrite(obj, *, _seen: frozenset[int] = f
     return object_description_original(obj, _seen=_seen)
 
 
-def expand_navigation(app, pagename, templatename, context, doctree):
-    """Show the sidebar navigation tree fully expanded. Entries can still be collapsed by the reader."""
-    if 'furo_navigation_tree' in context:
-        context['furo_navigation_tree'] = re.sub(
-            r'<input (?![^>]*checked)([^>]*class="toctree-checkbox")',
-            r'<input checked="" \1',
-            context['furo_navigation_tree'],
-        )
-
-
 def setup(app):
     app.set_html_assets_policy('always')  # forces mathjax on all pages
     app.connect('autodoc-before-process-signature', rewrite_dataclass_init_default_factories)
     app.connect('autodoc-process-signature', autodoc_inherit_overload, 0)
     app.connect('source-read', replace_patterns_in_markdown)
-    app.connect('html-page-context', expand_navigation, priority=600)
     app.add_autodocumenter(CustomClassDocumenter, True)
     sphinx.util.inspect.object_description = object_description_function_repr_overwrite
 
