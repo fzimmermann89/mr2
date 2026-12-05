@@ -32,7 +32,7 @@ URL_TEMPLATE = (
 
 # includes background
 ALL_CLASSES = ('bck', 'skl', 'gry', 'wht', 'csf', 'mrw', 'dura', 'fat', 'fat2', 'mus', 'm-s', 'ves')  # typos: ignore
-VERSION = 1
+VERSION = 2
 # ~/.cache/mr2/brainweb on Linux, %AppData%\Local\mr2\brainweb on Windows
 CACHE_DIR_BRAINWEB = Path(platformdirs.user_cache_dir('mr2')) / 'brainweb'
 K = TypeVar('K')
@@ -465,6 +465,9 @@ class BrainwebVolumes(torch.utils.data.Dataset):
         self, index: int
     ) -> dict[Literal['r1', 'r2', 'm0', 't1', 't2', 'mask', 'tissueclass'] | TClassNames, torch.Tensor]:
         """Get 3D data from one subject."""
+        if not -len(self) <= index < len(self):
+            raise IndexError(f'Index {index} out of range for {len(self)} subjects.')
+        index %= len(self)  # negative indices use the same seed as their positive aliases
         with h5py.File(self.files[index]) as file:
             data = torch.as_tensor(np.array(file['classes'], dtype=np.uint8))
             classnames = tuple(file.attrs['classnames'])

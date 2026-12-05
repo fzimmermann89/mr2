@@ -297,6 +297,11 @@ def test_brainwebvolumes_seed(brainweb_sphere_data) -> None:
     assert not torch.equal(a['r1'], c['r1'])
     d, e = (BrainwebVolumes(folder=folder, what=what, seed='index')[1] for _ in range(2))
     torch.testing.assert_close(d, e)
+    torch.testing.assert_close(BrainwebVolumes(folder=folder, what=what, seed='index')[-1], d)
+    with pytest.raises(IndexError):
+        BrainwebVolumes(folder=folder, what=what)[2]
+    with pytest.raises(IndexError):
+        BrainwebVolumes(folder=folder, what=what)[-3]
 
 
 def test_brainwebvolumes_sorted_files(brainweb_sphere_data, monkeypatch) -> None:
@@ -330,6 +335,17 @@ def test_download_brainweb_skip_existing(tmp_path, count_requests, compress: boo
     assert n_first == 1 + len(ALL_CLASSES)
     download_brainweb(output_directory=tmp_path, workers=1, compress=compress)
     assert count_requests[n_first:] == [OVERVIEW_URL]
+
+
+def test_download_brainweb_old_version(tmp_path, count_requests) -> None:
+    """Test that files from an older version are downloaded again."""
+    download_brainweb(output_directory=tmp_path, workers=1)
+    with h5py.File(tmp_path / 's1.h5', 'a') as f:
+        f.attrs['version'] = VERSION - 1
+    download_brainweb(output_directory=tmp_path, workers=1)
+    assert len(count_requests) == 2 * (1 + len(ALL_CLASSES))
+    with h5py.File(tmp_path / 's1.h5') as f:
+        assert f.attrs['version'] == VERSION
 
 
 def test_download_brainweb_recompress(tmp_path, count_requests) -> None:
