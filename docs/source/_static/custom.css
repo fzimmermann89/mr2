@@ -28,7 +28,7 @@ body[data-theme="dark"] {
 /* ---------- Typography ---------- */
 
 article h1 {
-    font-size: 2.1em;
+    font-size: 1.8em;
     font-weight: 700;
     letter-spacing: -0.015em;
     line-height: 1.2;
@@ -39,8 +39,8 @@ article h2 {
     font-size: 1.55em;
     font-weight: 650;
     letter-spacing: -0.01em;
-    margin-top: 2.2rem;
-    padding-top: 1.2rem;
+    margin-top: 1.5rem;
+    padding-top: 0.8rem;
     border-top: 1px solid var(--mr2-border);
 }
 
@@ -50,7 +50,8 @@ article h3 {
 }
 
 article h1 + section > h2:first-child,
-article section:first-child > h2:first-child {
+article section:first-child > h2:first-child,
+#search-results > h2 {
     border-top: none;
     padding-top: 0;
 }
@@ -67,7 +68,7 @@ article h3,
 .rubric {
     font-size: 1.15em;
     font-weight: 650;
-    margin-top: 2rem;
+    margin-top: 1.5rem;
     padding-bottom: 0.3rem;
     border-bottom: 1px solid var(--mr2-border);
 }
@@ -184,7 +185,9 @@ dl.py dt.sig dd {
     padding-left: 1.5em;
 }
 
-dl.py > dd {
+/* Furo indents every nesting level by 2rem; use less to leave room for the descriptions. */
+article dl[class]:not(.option-list):not(.field-list):not(.footnote):not(.glossary):not(.simple) dd,
+article dl.field-list > dd {
     margin-left: 1rem;
 }
 
@@ -264,14 +267,14 @@ div.cell_output img {
     border-radius: 4px;
 }
 
-/* Matplotlib figures have white backgrounds; give them a matching plate in dark mode. */
-body[data-theme="dark"] div.cell_output img {
+/* Figures are drawn for white backgrounds; give them a matching plate in dark mode. */
+body[data-theme="dark"] article img {
     background: #fff;
     padding: 0.25rem;
 }
 
 @media (prefers-color-scheme: dark) {
-    body:not([data-theme="light"]) div.cell_output img {
+    body:not([data-theme="light"]) article img {
         background: #fff;
         padding: 0.25rem;
     }
@@ -325,6 +328,16 @@ article table.docutils:not(.autosummary) {
     border: 1px solid var(--mr2-border);
 }
 
+/* The general index has long entries; keep it within the page. */
+table.indextable {
+    table-layout: fixed;
+    width: 100%;
+}
+
+table.indextable td {
+    overflow-wrap: anywhere;
+}
+
 /* ---------- Math ---------- */
 
 div.math,
@@ -338,7 +351,7 @@ mjx-container[display="true"] {
 .mr2-breadcrumbs {
     font-size: 0.85rem;
     color: var(--color-foreground-muted);
-    margin-bottom: 1rem;
+    margin: 0.75rem 0 0;
     overflow-wrap: anywhere;
 }
 
@@ -395,16 +408,20 @@ body {
 }
 
 section.mr2-landing > h1 {
-    font-size: 2.8em;
+    font-size: 2.2em;
     font-weight: 800;
     letter-spacing: -0.025em;
     line-height: 1.1;
     max-width: 16em;
-    margin-top: 1.5rem;
+    margin-top: 1rem;
 }
 
 .mr2-hero {
-    margin: 1rem 0 2.5rem;
+    margin: 0.5rem 0 1.5rem;
+}
+
+.mr2-cards {
+    padding: 0;
 }
 
 .mr2-eyebrow {
@@ -509,6 +526,40 @@ section.mr2-landing > h1 {
     margin: 0.5rem 0;
 }
 
+/* ---------- Layout ---------- */
+
+body {
+    --sidebar-item-spacing-vertical: 0.3rem;
+    --toc-font-size: var(--font-size--small);
+    --toc-title-font-size: var(--font-size--small--2);
+}
+
+/* Furo scales the font to 110% and keeps a 46em column on wide screens; use the width for content instead. */
+@media (min-width: 97em) {
+    html {
+        font-size: 100%;
+    }
+}
+
+@media (min-width: 82em) {
+    .content {
+        width: 100%;
+        max-width: 62em;
+        min-width: 0;
+        padding: 0 2em;
+        box-sizing: border-box;
+    }
+
+    .toc-drawer {
+        flex: 0 0 15em;
+    }
+
+    .sidebar-drawer {
+        width: calc(50% - 31em);
+        min-width: 15em;
+    }
+}
+
 /* ---------- Small screens ---------- */
 
 @media (max-width: 40em) {
@@ -523,7 +574,8 @@ section.mr2-landing > h1 {
         width: 45%;
     }
 
-    dl.py > dd {
+    article dl[class]:not(.option-list):not(.field-list):not(.footnote):not(.glossary):not(.simple) dd,
+    article dl.field-list > dd {
         margin-left: 0.25rem;
     }
 
@@ -546,5 +598,9 @@ section.mr2-landing > h1 {
 
     .announcement-content {
         font-size: var(--font-size--small--2);
+    }
+
+    .mr2-build-info {
+        text-align: center;
     }
 }
