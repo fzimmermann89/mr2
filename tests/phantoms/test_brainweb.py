@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import requests
 import torch
-from mr2.phantoms.brainweb import ALL_CLASSES, OVERVIEW_URL, VERSION, BrainwebFractions, download_brainweb
+from mr2.phantoms.brainweb import ALL_CLASSES, OVERVIEW_URL, VERSION, BrainwebFractions, _quantize, download_brainweb
 from mr2.utils import RandomGenerator
 
 BRAINWEBTESTSHAPE = (362 // 2, 434 // 2, 362 // 2)  # reduce the size of the brainweb data for faster testing
@@ -127,13 +127,33 @@ def test_brainwebfractions_downsample(brainweb_sphere_data) -> None:
     dataset.downsample = 2
     half = dataset[0].float()
     assert half.shape == (11, 6, 7, 8)
-    torch.testing.assert_close(half.sum((1, 2, 3)) * 8, full.sum((1, 2, 3)), atol=8 * 6 * 7 * 8 * 0.5, rtol=0)
+    expected = torch.nn.functional.avg_pool3d(full, 2)
+    assert (half - expected).abs().max() < 1
+    assert half.sum(0).max() <= 255
+    skl = dataset.classnames.index('skl')
+    assert (half[skl][..., 0] == 4).all()  # the average of 7 and 0, from the first x slice only
+    assert (half[skl][..., 1:] == 0).all()
+
+
+def test_quantize_budget() -> None:
+    """Test that rounding keeps the sum of a voxel within 255."""
+    fractions = torch.tensor([[127.5, 255.0, 85.0], [127.5, 0.0, 85.0], [0.0, 0.0, 85.0]])
+    quantized = _quantize(fractions)
+    assert quantized.dtype == torch.uint8
+    assert quantized.sum(0).tolist() == [255, 255, 255]
+    assert quantized[:, 1].tolist() == [255, 0, 0]
 
 
 def test_brainwebfractions_errors(tmp_path, brainweb_sphere_data) -> None:
     """Test errors for missing files and invalid arguments."""
     with pytest.raises(FileNotFoundError):
         BrainwebFractions(tmp_path / 'empty')
+    with h5py.File(brainweb_sphere_data[0] / 's01.h5', 'a') as f:
+        f.attrs['version'] = VERSION - 1
+    with pytest.raises(ValueError, match='older version'):
+        BrainwebFractions(brainweb_sphere_data[0])
+    with h5py.File(brainweb_sphere_data[0] / 's01.h5', 'a') as f:
+        f.attrs['version'] = VERSION
     folder, _ = brainweb_sphere_data
     with pytest.raises(ValueError, match='orientation'):
         BrainwebFractions(folder, slab_thickness=1, orientation='diagonal')  # type: ignore[arg-type]

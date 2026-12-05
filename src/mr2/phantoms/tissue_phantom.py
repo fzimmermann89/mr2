@@ -25,8 +25,10 @@ def resample_fractions(fractions: torch.Tensor, shape: Sequence[int]) -> torch.T
 
     Returns
     -------
-        Resampled fractions with shape `(..., *shape)`.
+        Resampled fractions with shape `(..., *shape)`. Integer input is converted to float32.
     """
+    if not fractions.is_floating_point():
+        fractions = fractions.float()
     for axis, n_out in enumerate(shape, start=fractions.ndim - len(shape)):
         n_in = fractions.shape[axis]
         if n_in == n_out:
@@ -163,10 +165,18 @@ class TissuePhantom(Dataclass, auto_reduce_repeats=False):
     """Field of view [m]."""
 
     classnames: tuple[str, ...] = field(default=())
-    """Name of each class."""
+    """Name of each class. If empty, the classes are named by their index."""
 
     draws: PhantomDraws | None = None
     """Random draws used to create the phantom."""
+
+    def __post_init__(self) -> None:
+        """Name the classes if no names are given."""
+        n_classes = self.fractions.shape[1]
+        if not self.classnames:
+            self.classnames = tuple(str(i) for i in range(n_classes))
+        elif len(self.classnames) != n_classes:
+            raise ValueError(f'Got {len(self.classnames)} class names for {n_classes} classes.')
 
     @property
     def batch_size(self) -> int:
@@ -186,6 +196,8 @@ class TissuePhantom(Dataclass, auto_reduce_repeats=False):
 
     def __getitem__(self, index: int | slice | Sequence[int] | torch.Tensor) -> Self:  # type: ignore[override]
         """Select samples along the batch dimension."""
+        if isinstance(index, torch.Tensor) and index.ndim == 0:
+            index = int(index)
         if isinstance(index, int):
             index = slice(index, index + 1 if index != -1 else None)
 
@@ -216,6 +228,7 @@ class TissuePhantom(Dataclass, auto_reduce_repeats=False):
             - `b0` [Hz] and `b1`.
             - `tissueclass`: index of the largest class, -1 where the fractions sum to at most 0.5.
             - `mask`: voxels where the fractions sum to more than 0.5 in the voxel and all its neighbors.
+              Neighbors outside the grid are ignored, so tissue at the border of the grid is not excluded.
 
             and `csm` `(batch, coils, z, y, x)` if the phantom has coil sensitivities.
         """

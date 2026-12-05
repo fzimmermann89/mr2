@@ -1,5 +1,6 @@
 """Tests for the batched augmentation of tissue fractions."""
 
+import dataclasses
 from typing import Any
 
 import pytest
@@ -137,9 +138,32 @@ def test_jacobian_floor() -> None:
     assert (scale < config.amplitude).all()
     noise = phantom.draws.deformation_noise
     fine = torch.nn.functional.interpolate(noise, size=(12, 14, 12), mode='trilinear', align_corners=True)
-    spacing = [f * (1 - 1 / n) / (n - 1) for f, n in zip((0.096, 0.112, 0.096), (12, 14, 12), strict=True)]
+    spacing = [f / n for f, n in zip((0.096, 0.112, 0.096), (12, 14, 12), strict=True)]
     determinant = _jacobian_determinant(fine * scale[:, None, None, None, None], spacing)
-    assert determinant.min() >= 0.4
+    assert determinant.min() >= config.jacobian_floor - 1e-6
+
+
+def test_jacobian_floor_fallback() -> None:
+    """Test that a deformation that still folds after ten halvings is removed, and the floor is checked."""
+    config = DeformationConfig(amplitude=1e3, correlation_length=0.02, jacobian_floor=0.5)
+    phantom = augmentation(deformation=config)(synthetic_head(), seed=5)
+    assert phantom.draws is not None
+    assert (phantom.draws.deformation_scale == 0).all()
+    with pytest.raises(ValueError, match='at most 1'):
+        DeformationConfig(jacobian_floor=1.5)
+
+
+def test_centering() -> None:
+    """Test that the tissue is centered in the output even without an affine transform."""
+    corner = torch.zeros(1, len(BRAINWEB_CLASSES), *SHAPE, dtype=torch.uint8)
+    corner[:, BRAINWEB_CLASSES.index('csf'), :4, :4, :4] = 255
+    phantom = augmentation(shape=SpatialDimension(*SHAPE), affine=None, deformation=None)(corner, seed=0)
+    total = phantom.fractions.sum(1)[0]
+    center = [
+        (total.sum(dims) * torch.arange(n)).sum() / total.sum()
+        for dims, n in (((1, 2), SHAPE[0]), ((0, 2), SHAPE[1]), ((0, 1), SHAPE[2]))
+    ]
+    torch.testing.assert_close(torch.stack(center), (torch.tensor(SHAPE) - 1) / 2, atol=0.1, rtol=0)
 
 
 def test_planar() -> None:
@@ -154,6 +178,8 @@ def test_planar() -> None:
     assert (phantom.draws.deformation_noise[:, 0] == 0).all()
     with pytest.raises(ValueError, match='z = 1'):
         augmentation()(slab)
+    with pytest.raises(ValueError, match='susceptibility'):
+        augmentation(shape=SpatialDimension(1, 14, 12), b0=B0Config(susceptibility=True))
 
 
 def test_affine_flip() -> None:
@@ -213,6 +239,16 @@ def test_field_strength() -> None:
     assert phantom.chemical_shift[0, fat].item() == pytest.approx(-3.4e-6 * GAMMA_BAR * 7.0)
     with pytest.raises(ValueError, match='tissue table'):
         augmentation(field_strength=2.0)
+    replaced = dataclasses.replace(augmentation(), field_strength=7.0)(synthetic_head(1), seed=9)
+    torch.testing.assert_close(replaced.r1, phantom.r1)
+
+
+def test_shim_thin_volume() -> None:
+    """Test that shimming a volume with too few slices for the polynomial gives a finite field."""
+    y, x = torch.meshgrid(*[torch.linspace(-1, 1, 8, dtype=torch.float64)] * 2, indexing='ij')
+    field = (1 + y + x * y).expand(1, 2, 8, 8)  # the fit only sees one of the two slices
+    shimmed = shim(field, torch.ones_like(field, dtype=torch.bool), order=2, stride=2)
+    assert shimmed.abs().max() < 1e-8
 
 
 @pytest.mark.cuda

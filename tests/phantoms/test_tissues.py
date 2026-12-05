@@ -2,7 +2,14 @@
 
 import pytest
 import torch
-from mr2.phantoms.tissues import BRAINWEB_TISSUES, FAT_CHEMICAL_SHIFT_PPM, GAMMA_BAR, Distribution, sample_tissue_table
+from mr2.phantoms.tissues import (
+    BRAINWEB_TISSUES,
+    FAT_CHEMICAL_SHIFT_PPM,
+    GAMMA_BAR,
+    Distribution,
+    TissueProperties,
+    sample_tissue_table,
+)
 
 CLASSES = ('skl', 'gry', 'wht', 'csf', 'mrw', 'dura', 'fat', 'fat2', 'mus', 'm-s', 'ves', 'lesion')  # typos: ignore
 
@@ -37,6 +44,14 @@ def test_distribution_invalid() -> None:
         Distribution(1.0, -0.1, 'x')
     with pytest.raises(ValueError, match='citation'):
         Distribution(1.0, 0.1, '')
+
+
+def test_tissue_properties_zero_relaxation() -> None:
+    """Test that zero relaxation times are rejected, but zero M0 and ADC are allowed."""
+    zero, one = Distribution(0.0, None, 'x'), Distribution(1.0, None, 'x')
+    TissueProperties(m0=zero, t1=one, t2=one, t2star=one, adc=zero)
+    with pytest.raises(ValueError, match='t2'):
+        TissueProperties(m0=one, t1=one, t2=zero, t2star=one, adc=one)
 
 
 def test_distribution_log_normal() -> None:

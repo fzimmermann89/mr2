@@ -231,6 +231,12 @@ class BrainwebFractions(torch.utils.data.Dataset):
             raise ValueError('slab_thickness must be positive or None.')
         self.slab_thickness = slab_thickness
         self.downsample = downsample
+        for fn in self.files:
+            with h5py.File(fn) as f:
+                if f.attrs.get('version', 0) != VERSION:
+                    raise ValueError(
+                        f'{fn} was created by an older version of mr2. Download again with BrainwebFractions.download.'
+                    )
         with h5py.File(self.files[0]) as f:
             self.classnames = tuple(str(c) for c in f.attrs['classnames'])
 
@@ -279,5 +285,19 @@ class BrainwebFractions(torch.utils.data.Dataset):
         fractions = torch.as_tensor(data).moveaxis(-1, 0).moveaxis(axis + 1, 1)
         if self.downsample > 1:
             shape = [max(1, -(-n // self.downsample)) for n in fractions.shape[1:]]
-            fractions = resample_fractions(fractions.float(), shape).round().to(torch.uint8)
+            # one class at a time, so only one class is held as float at the input resolution
+            fractions = _quantize(torch.stack([resample_fractions(f.float(), shape) for f in fractions]))
         return fractions
+
+
+def _quantize(fractions: torch.Tensor) -> torch.Tensor:
+    """Round fractions `(classes, ...)` in [0, 255] to uint8 without changing the rounded sum of a voxel.
+
+    The units left after rounding down go to the classes with the largest remainders, so the sum of a voxel never
+    exceeds 255 and pure voxels stay at 255.
+    """
+    floor = fractions.floor()
+    remainder = fractions - floor
+    missing = fractions.sum(0).round().clamp_max(255) - floor.sum(0)
+    rank = remainder.argsort(0, descending=True).argsort(0)
+    return (floor + (rank < missing)).to(torch.uint8)

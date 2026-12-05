@@ -7,7 +7,7 @@ from mr2.phantoms import TissuePhantom, resample_fractions
 from mr2.utils import RandomGenerator
 
 
-def two_class_phantom(csm: bool = True) -> TissuePhantom:
+def two_class_phantom(csm: bool = True, classnames: tuple[str, ...] = ('gry', 'fat')) -> TissuePhantom:
     """Create a phantom with grey matter on the left, white matter on the right and a mixed column in between."""
     fractions = torch.zeros(2, 2, 3, 4, 5)
     fractions[:, 0, :, :, :2] = 1
@@ -27,7 +27,7 @@ def two_class_phantom(csm: bool = True) -> TissuePhantom:
         phase=torch.full((2, 3, 4, 5), 1j, dtype=torch.complex64),
         csm=torch.ones(2, 4, 3, 4, 5, dtype=torch.complex64) if csm else None,
         fov=SpatialDimension(0.03, 0.04, 0.05),
-        classnames=('gry', 'fat'),
+        classnames=classnames,
     )
 
 
@@ -51,9 +51,9 @@ def test_maps() -> None:
     assert (maps['tissueclass'][:, 0] == -1).all()
     assert (maps['tissueclass'][:, 1:, :, :2] == 0).all()
     assert (maps['tissueclass'][:, 1:, :, 3:] == 1).all()
-    # the mask excludes voxels next to air or the border of the grid
+    # the mask excludes voxels next to air; neighbors outside the grid are ignored
     assert not maps['mask'][:, :2].any()
-    assert maps['mask'][:, 2, 1:3, 1:4].all()
+    assert maps['mask'][:, 2:].all()
 
 
 def test_maps_without_coils() -> None:
@@ -83,6 +83,15 @@ def test_indexing() -> None:
     torch.testing.assert_close(first.r1, phantom.r1[1:])
     assert first.classnames == phantom.classnames
     assert phantom[[0, 1]].batch_size == 2
+    assert phantom[torch.tensor(1)].fractions.shape == (1, 2, 3, 4, 5)
+    assert phantom[-1].batch_size == 1
+
+
+def test_classnames() -> None:
+    """Test default class names and the check of their number."""
+    assert [c.name for c in two_class_phantom(classnames=()).components()] == ['0', '1']
+    with pytest.raises(ValueError, match='class names'):
+        two_class_phantom(classnames=('gry',))
 
 
 def test_voxel_size() -> None:
@@ -100,6 +109,12 @@ def test_resample_fractions_conservative(shape: tuple[int, int, int]) -> None:
     torch.testing.assert_close(resampled.mean((-3, -2, -1)), fractions.mean((-3, -2, -1)))
     assert resampled.min() >= 0
     torch.testing.assert_close(resampled.sum(1), torch.ones(2, *shape))
+
+
+def test_resample_fractions_integer() -> None:
+    """Test that integer fractions are averaged as floats."""
+    resampled = resample_fractions(torch.tensor([0, 1], dtype=torch.uint8), (1,))
+    torch.testing.assert_close(resampled, torch.tensor([0.5]))
 
 
 def test_resample_fractions_integer_factor() -> None:

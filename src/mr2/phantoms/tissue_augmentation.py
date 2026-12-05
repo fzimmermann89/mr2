@@ -66,7 +66,14 @@ class DeformationConfig:
     """Spacing of the random control points [m]."""
 
     jacobian_floor: float = 0.5
-    """Minimum Jacobian determinant of the deformation. The displacement is halved until it is met."""
+    """Minimum Jacobian determinant of the deformation on the output grid, at most 1.
+
+    The displacement is halved until it is met, and set to zero if it is still not met after ten halvings."""
+
+    def __post_init__(self) -> None:
+        """Check the configuration."""
+        if not self.jacobian_floor <= 1:
+            raise ValueError('The Jacobian floor must be at most 1, the determinant without deformation.')
 
 
 @dataclass(frozen=True)
@@ -258,7 +265,9 @@ def shim(field: torch.Tensor, mask: torch.Tensor, order: int = 2, stride: int = 
 
     Returns
     -------
-        Field minus the fitted polynomial.
+        Field minus the fitted polynomial. Terms with a power along an axis that is not smaller than the number of
+        sampled planes inside the mask along this axis are left out of the fit, for example the z terms in a volume
+        with one sampled slice.
     """
     shape = field.shape[-3:]
     coords = _positions(shape, [1.0, 1.0, 1.0], field.device, torch.float64).unbind(-1)
@@ -268,13 +277,21 @@ def shim(field: torch.Tensor, mask: torch.Tensor, order: int = 2, stride: int = 
     a = basis[sub].flatten(1).double()  # (n, voxels)
     result = field.clone()
     for i in range(field.shape[0]):
-        weights = mask[i][sub[1:]].flatten().double()
-        if weights.sum() < len(powers):
+        masked = mask[i][sub[1:]]
+        # a power along an axis needs more sampled planes than the power, otherwise the term is left out
+        planes = [int(masked.any(dim=[d for d in range(3) if d != axis]).sum()) for axis in range(3)]
+        keep = torch.tensor(
+            [all(p < n for p, n in zip(power, planes, strict=True)) for power in powers], device=field.device
+        )
+        weights = masked.flatten().double()
+        if weights.sum() < keep.sum() or not keep.any():
             continue
         b = field[i][sub[1:]].flatten().double()
-        gram = (a * weights) @ a.T
-        coefficients = torch.linalg.lstsq(gram, (a * weights) @ b).solution
-        result[i] = field[i] - torch.einsum('n,n...->...', coefficients.to(field.dtype), basis.to(field.dtype))
+        gram = (a[keep] * weights) @ a[keep].T
+        # the pseudo-inverse also works on CUDA if the basis is still rank-deficient inside the mask
+        coefficients = torch.linalg.pinv(gram, hermitian=True) @ ((a[keep] * weights) @ b)
+        fit = torch.einsum('n,n...->...', coefficients.to(field.dtype), basis[keep].to(field.dtype))
+        result[i] = field[i] - fit
     return result
 
 
@@ -327,7 +344,9 @@ class TissuePhantomAugmentation:
     """Factor applied to the standard deviations of the tissue properties."""
 
     affine: AffineConfig | None = field(default_factory=AffineConfig)
-    """Random affine transform, or `None` for none."""
+    """Random affine transform, or `None` for none.
+
+    In both cases, the center of mass of the tissue is moved to the center of the output field of view."""
 
     deformation: DeformationConfig | None = field(default_factory=DeformationConfig)
     """Smooth random deformation, or `None` for none."""
@@ -349,10 +368,10 @@ class TissuePhantomAugmentation:
 
     def __post_init__(self) -> None:
         """Check the configuration."""
-        if self.tissues is None:
-            if self.field_strength not in BRAINWEB_TISSUES:
-                raise ValueError(f'No tissue table for {self.field_strength} T, choose from {list(BRAINWEB_TISSUES)}.')
-            self.tissues = BRAINWEB_TISSUES[self.field_strength]
+        if self.tissues is None and self.field_strength not in BRAINWEB_TISSUES:
+            raise ValueError(f'No tissue table for {self.field_strength} T, choose from {list(BRAINWEB_TISSUES)}.')
+        if self.b0 is not None and self.b0.susceptibility and self.shape.z == 1:
+            raise ValueError('The susceptibility field needs a 3D output, not a single slice.')
         if self.lesions is not None and 'wht' not in self.classnames:  # typos: ignore
             raise ValueError('Lesions need a white matter class "wht".')  # typos: ignore
 
@@ -438,9 +457,8 @@ class TissuePhantomAugmentation:
 
         warped, lesions = self._lesions(warped, seeds, positions)
 
-        assert self.tissues is not None  # set in __post_init__
         table = sample_tissue_table(
-            self.tissues,
+            BRAINWEB_TISSUES[self.field_strength] if self.tissues is None else self.tissues,
             self.output_classnames,
             [_generator(s, 'tissues') for s in seeds],
             self.field_strength,
@@ -521,19 +539,23 @@ class TissuePhantomAugmentation:
         noise = torch.stack([torch.randn(3, *coarse, generator=_generator(s, 'deformation')) for s in seeds])
         if planar:
             noise[:, 0] = 0
-        scale = torch.full((len(seeds),), config.amplitude)
-        # check the Jacobian on a grid finer than the control points
-        check_shape = [min(n, 4 * (c - 1) + 1) if c > 1 else 1 for n, c in zip(shape, coarse, strict=True)]
-        spacing = [f * (1 - 1 / n) / max(m - 1, 1) for f, n, m in zip(fov, shape, check_shape, strict=True)]
-        check = _upsample(noise, check_shape)
+        scale = torch.full((len(seeds),), config.amplitude, device=device)
+        # the Jacobian is checked on the output grid, where the displacement is used
+        spacing = [f / n for f, n in zip(fov, shape, strict=True)]
+        unit = _upsample(noise.to(device), shape)
+
+        def too_small(scale: torch.Tensor) -> torch.Tensor:
+            determinant = _jacobian_determinant(unit * scale[:, None, None, None, None], spacing)
+            return determinant.flatten(1).amin(1) < config.jacobian_floor
+
         for _ in range(10):
-            determinant = _jacobian_determinant(check * scale[:, None, None, None, None], spacing)
-            too_small = determinant.flatten(1).amin(1) < config.jacobian_floor
-            if not too_small.any():
+            failed = too_small(scale)
+            if not failed.any():
                 break
-            scale = torch.where(too_small, scale / 2, scale)
-        displacement = _upsample(noise.to(device), shape) * scale.to(device)[:, None, None, None, None]
-        return noise, scale, displacement
+            scale = torch.where(failed, scale / 2, scale)
+        else:
+            scale = torch.where(too_small(scale), 0.0, scale)
+        return noise, scale.cpu(), unit * scale[:, None, None, None, None]
 
     def _lesions(
         self, fractions: torch.Tensor, seeds: list[int], positions: torch.Tensor

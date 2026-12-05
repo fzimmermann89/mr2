@@ -93,6 +93,12 @@ class TissueProperties:
     chemical_shift_ppm: float = 0.0
     """Chemical shift relative to water [ppm]."""
 
+    def __post_init__(self) -> None:
+        """Check that the relaxation times are positive."""
+        for name in ('t1', 't2', 't2star'):
+            if getattr(self, name).mean <= 0:
+                raise ValueError(f'The mean of {name} must be positive.')
+
 
 _BW = 'BrainWeb MRISIM tissue_mr_parameters.txt (1996), https://brainweb.bic.mni.mcgill.ca/brainweb/tissue_mr_parameters.txt'
 _ST = (
