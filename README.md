@@ -10,94 +10,48 @@
 
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue)](https://pypi.org/project/mrtwo/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Coverage Bagde](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/fzimmermann89/f688ae5c6e8daec44ac7f8fc4067e93f/raw/coverage.json)](https://github.com/fzimmermann89/mr2/actions?query=workflow%3A%22%22Report+PyTest%22%22)
+[![Coverage Badge](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/fzimmermann89/f688ae5c6e8daec44ac7f8fc4067e93f/raw/coverage.json)](https://github.com/fzimmermann89/mr2/actions?query=workflow%3A%22%22Report+PyTest%22%22)
 [![DOI](https://img.shields.io/badge/DOI-10.1002%2Fnbm.70405-blue)](https://doi.org/10.1002/nbm.70405)
 [![FAIR checklist badge](https://fairsoftwarechecklist.net/badge.svg)](https://fairsoftwarechecklist.net/v0.2?f=31&a=32113&i=21322&r=133)
 
-MR data processing and image reconstruction.
+MRtwo (`mr2`) is a PyTorch-based Python package for MR image reconstruction and processing. Data containers, physics operators, optimizers, and neural networks share a single interface.
 
-This project is a faster moving continuation/fork of [MRpro](https://github.com/PTB-MR/mrpro/).
-Some of the additional features of MRtwo will eventually get backported to MRpro, all new features of MRpro will be included in MRtwo.
+[Documentation](https://fzimmermann89.github.io/mr2/) · [Source](https://github.com/fzimmermann89/mr2) · [Issues](https://github.com/fzimmermann89/mr2/issues) · [Try in Colab](https://colab.research.google.com/github/fzimmermann89/mr2)
 
-In most cases, you can replace `mrpro` by `mr2` in you code and everything works.
+[![Overview of the MRtwo features](docs/source/_static/overview.svg)](https://fzimmermann89.github.io/mr2/#overview)
 
-- **Source code:** <https://github.com/fzimmermann89/mr2>
-- **Documentation:** <https://fzimmermann89.github.io/mr2/>
-- **Bug reports:** <https://github.com/fzimmermann89/mr2/issues>
-- **Try it out:** [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/fzimmermann89/mr2)
+Each entry in the [docs version](https://fzimmermann89.github.io/mr2/#overview) links to its documentation.
 
-## Main features
-- **Data handling** Custom dataclasses for fast data subsetting, sorting, rearranging
-- **Neural Network Block** Common blocks and networks used for ML based MRI reconstruction
-- **ISMRMRD support** MRtwo supports [ismrmrd-format](https://ismrmrd.readthedocs.io/en/latest/) for MR raw data.
-- **PyTorch** All data containers utilize PyTorch tensors to ensure easy integration in PyTorch-based network schemes.
-- **Cartesian and non-Cartesian trajectories** MRtwo can reconstruct data obtained with Cartesian and non-Cartesian (e.g. radial, spiral...) sapling schemes. MRtwo automatically detects if FFT or nuFFT is required to reconstruct the k-space data.
-- **Pulseq support** If the data acquisition was carried out using a [pulseq-based](http://pulseq.github.io/) sequence, the seq-file can be provided to MRtwo and the used trajectory is automatically calculated.
-- **Signal models** A range of different MR signal models are implemented (e.g. T1 recovery, WASABI).
-- **Regularized image reconstruction** Regularized image reconstruction algorithms including Wavelet-based compressed sensing or total variation regularized image reconstruction are available.
-
-## Examples
-
-In the following, we show some code snippets to highlight the use of MRtwo. Each code snippet only shows the main steps. A complete working notebook can be found in the provided link.
-
-### Simple reconstruction
-
-Read the data and trajectory and reconstruct an image by applying a density compensation function and then the adjoint of the Fourier operator and the adjoint of the coil sensitivity operator.
+## Example
 
 ```python
-# Read the trajectory from the ISMRMRD file
+import mr2
+
 trajectory = mr2.data.traj_calculators.KTrajectoryIsmrmrd()
-# Load in the Data from the ISMRMRD file
-kdata = mr2.data.KData.from_file(data_file.name, trajectory)
-# Perform the reconstruction
-reconstruction = mr2.algorithms.reconstruction.DirectReconstruction(kdata)
-img = reconstruction(kdata)
+kdata = mr2.data.KData.from_file(filename, trajectory)
+recon = mr2.algorithms.reconstruction.DirectReconstruction(kdata)
+img = recon(kdata)
 ```
 
-Full example: <https://github.com/fzimmermann89/mr2/blob/main/examples/scripts/direct_reconstruction.py>
+More notebooks are on the [examples page](https://fzimmermann89.github.io/mr2/examples.html).
 
-### Estimate quantitative parameters
+## Installation
 
-Quantitative parameter maps can be obtained by creating a functional to be minimized and calling a non-linear solver such as ADAM.
+Install from PyPI (`pip install mrtwo`, import as `mr2`) or for development (`pip install -e ".[dev]"`).
 
-```python
-# Define signal model
-model = MagnitudeOp() @ InversionRecovery(ti=idata_multi_ti.header.ti)
-# Define loss function and combine with signal model
-mse = MSE(idata_multi_ti.data.abs())
-functional = mse @ model
-[...]
-# Run optimization
-params_result = adam(functional, [m0_start, t1_start], n_iterations=n_iterations, learning_rate=learning_rate)
-```
+Requires PyTorch 2.3.1 or newer (CI validates PyTorch 2.3.1 as minimum and 2.13.0 as recommended CPU builds). Notebook-capable Docker image (Python 3.13, PyTorch 2.13): `docker pull ghcr.io/fzimmermann89/mr2_py313:latest`.
 
-Full example: <https://github.com/fzimmermann89/mr2/blob/main/examples/scripts/qmri_sg_challenge_2024_t1.py>
+## What is new compared to MRpro
 
-### Pulseq support
+MRtwo is a faster-moving continuation of [MRpro](https://github.com/PTB-MR/mrpro). Some features will eventually be backported to MRpro, all new MRpro features are included in MRtwo, and replacing `mrpro` with `mr2` works in most code. Additions not in MRpro:
 
-The trajectory can be calculated directly from a provided pulseq-file.
-
-```python
-# Read raw data and calculate trajectory using KTrajectoryPulseq
-kdata = KData.from_file(data_file.name, KTrajectoryPulseq(seq_path=seq_file.name))
-```
-
-Full example: <https://github.com/fzimmermann89/mr2/blob/main/examples/scripts/comparison_trajectory_calculators.py>
-
-## Development
-
-`pip install -e ".[dev]"`
-
-MRtwo requires PyTorch 2.3.1 or newer. CI currently validates the minimum
-supported CPU build, PyTorch 2.3.1, and the recommended CPU build, PyTorch 2.13.0.
-
-### Docker
-
-A notebook-capable image for the recommended environment (Python 3.13 and PyTorch 2.13) is available from GHCR:
-
-```bash
-docker pull ghcr.io/fzimmermann89/mr2_py313:latest
-```
+- Neural network building blocks, [architectures](https://fzimmermann89.github.io/mr2/_autosummary/mr2.nn.nets.html) (UNet, SwinIR, Restormer, Uformer, DiT, VAE, ConvDecoder, SNRAware), [attention](https://fzimmermann89.github.io/mr2/_autosummary/mr2.nn.attention.html), and [data-consistency layers](https://fzimmermann89.github.io/mr2/_autosummary/mr2.nn.data_consistency.html) in [`mr2.nn`](https://fzimmermann89.github.io/mr2/_autosummary/mr2.nn.html)
+- [GRAPPA](https://fzimmermann89.github.io/mr2/_autosummary/mr2.algorithms.reconstruction.GrappaReconstruction.html), [plug-and-play ADMM](https://fzimmermann89.github.io/mr2/_autosummary/mr2.algorithms.reconstruction.PlugAndPlayReconstruction.html), and [ConvDecoder](https://fzimmermann89.github.io/mr2/_autosummary/mr2.algorithms.reconstruction.ConvDecoderReconstruction.html) reconstructions
+- [ESPIRiT](https://fzimmermann89.github.io/mr2/_autosummary/mr2.algorithms.csm.espirit.html) coil sensitivities, [ROVir](https://fzimmermann89.github.io/mr2/_autosummary/mr2.algorithms.rovir.html) coil compression, [partial Fourier](https://fzimmermann89.github.io/mr2/_autosummary/mr2.algorithms.partial_fourier.html) (POCS, homodyne), [RING](https://fzimmermann89.github.io/mr2/_autosummary/mr2.algorithms.Ring.html) radial gradient delay correction, and [Pipe DCF](https://fzimmermann89.github.io/mr2/_autosummary/mr2.algorithms.dcf.dcf_pipe.html)
+- Affine, B-spline deformable, and correlation-based [image registration](https://fzimmermann89.github.io/mr2/_autosummary/mr2.algorithms.image_registration.html)
+- [Bloch–McConnell simulation](https://fzimmermann89.github.io/mr2/_autosummary/mr2.operators.models.BMC.html), [SMS encoding](https://fzimmermann89.github.io/mr2/_autosummary/mr2.operators.MultiBandOp.html), [differentiable dictionary matching](https://fzimmermann89.github.io/mr2/_autosummary/mr2.operators.DifferentiableDictionaryMatchOp.html), and [ADMM](https://fzimmermann89.github.io/mr2/_autosummary/mr2.algorithms.optimizers.admm_linear.html) / [BiCG](https://fzimmermann89.github.io/mr2/_autosummary/mr2.algorithms.optimizers.bicg.html) optimizers
+- Pure-Python [BART I/O](https://fzimmermann89.github.io/mr2/_autosummary/mr2.data.bart.html) (`.cfl`/`.hdr`, `.ra`) without a BART installation
+- [A4IM low-field datasets](https://fzimmermann89.github.io/mr2/_autosummary/mr2.phantoms.a4im_lowfield.html) and generic [ISMRMRD dataset](https://fzimmermann89.github.io/mr2/_autosummary/mr2.phantoms.IsmrmrdDataset.html) loading
 
 ## Citation
 
