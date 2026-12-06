@@ -18,7 +18,7 @@ MRtwo (`mr2`) is a PyTorch-based Python package for MR image reconstruction and 
 
 [Documentation](https://fzimmermann89.github.io/mr2/) · [Source](https://github.com/fzimmermann89/mr2) · [Issues](https://github.com/fzimmermann89/mr2/issues) · [Try in Colab](https://colab.research.google.com/github/fzimmermann89/mr2)
 
-[![Overview of the MRtwo features](docs/source/_static/overview.svg)](https://fzimmermann89.github.io/mr2/#overview)
+[![Overview of the MRtwo features](https://raw.githubusercontent.com/fzimmermann89/mr2/refs/heads/main/docs/source/_static/overview.svg)](https://fzimmermann89.github.io/mr2/#overview)
 
 Each entry in the [docs version](https://fzimmermann89.github.io/mr2/#overview) links to its documentation.
 
