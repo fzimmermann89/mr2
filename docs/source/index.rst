@@ -119,6 +119,14 @@ Start here
 
       Frequently asked questions and known pitfalls.
 
+Overview
+--------
+
+Each entry links to its documentation.
+
+.. raw:: html
+   :file: overview.html
+
 Main features
 -------------
 

@@ -560,6 +560,36 @@ body {
     }
 }
 
+/* ---------- Feature overview with linked entries ---------- */
+
+.mr2-overview-scroll {
+    overflow-x: auto;
+    margin: 1rem 0 1.5rem;
+}
+
+.mr2-overview {
+    position: relative;
+    min-width: 40rem;
+}
+
+body article .mr2-overview img {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border-radius: 0;
+}
+
+.mr2-overview a {
+    position: absolute;
+    border-radius: 3px;
+}
+
+.mr2-overview a:hover,
+.mr2-overview a:focus-visible {
+    background: rgba(31, 95, 168, 0.15);
+    outline: 2px solid var(--color-brand-content);
+}
+
 /* ---------- Small screens ---------- */
 
 @media (max-width: 40em) {
