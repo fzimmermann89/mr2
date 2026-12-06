@@ -94,7 +94,9 @@ def get_build_info() -> dict[str, str | bool]:
     if os.environ.get('GITHUB_EVENT_NAME') == 'pull_request':
         with Path(os.environ['GITHUB_EVENT_PATH']).open() as file:
             pull_request = json.load(file)['pull_request']
-        source, source_url = f'pull request #{pull_request["number"]}', pull_request['html_url']
+        # CI builds the pull request merged into its base branch; name the head commit, which readers can look up.
+        source = f'pull request #{pull_request["number"]} (merged into {pull_request["base"]["ref"]})'
+        source_url = pull_request['html_url']
         sha = pull_request['head']['sha']
     elif os.environ.get('GITHUB_ACTIONS'):
         branch = os.environ.get('GITHUB_REF_NAME', '')
@@ -103,7 +105,10 @@ def get_build_info() -> dict[str, str | bool]:
     else:
 
         def git(*args: str) -> str:
-            result = subprocess.run(['git', *args], capture_output=True, text=True, cwd=Path(__file__).parent)
+            try:
+                result = subprocess.run(['git', *args], capture_output=True, text=True, cwd=Path(__file__).parent)
+            except OSError:
+                return ''
             return result.stdout.strip() if result.returncode == 0 else ''
 
         source, source_url = f'local branch {git("branch", "--show-current") or "(detached HEAD)"}', ''
