@@ -464,7 +464,7 @@ section.mr2-landing > h1 {
     text-decoration: none;
 }
 
-/* sphinx-design and Furo set button colours, card shadows and title weights with !important. */
+/* sphinx-design and Furo set button colors, card shadows and title weights with !important. */
 .mr2-buttons .sd-btn-outline-secondary {
     border-color: var(--mr2-border) !important;
     color: var(--color-foreground-primary) !important;
@@ -602,7 +602,7 @@ body article .mr2-overview img:not([src^="http"]) {
 .mr2-overview a:hover,
 .mr2-overview a:focus-visible {
     background: rgba(31, 95, 168, 0.15);
-    /* The figure stays white in dark mode, so use the dark brand colour in both themes. */
+    /* The figure stays white in dark mode, so use the dark brand color in both themes. */
     outline: 2px solid #1f5fa8;
 }
 
