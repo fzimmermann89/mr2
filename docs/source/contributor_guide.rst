@@ -31,6 +31,9 @@ Repo structure
     metadata here; put processing functions in ``algorithms`` unless the
     container needs them to manage its fields.
 
+``src/mr2/nn``
+    Neural network layers, architectures and data-consistency modules.
+
 ``src/mr2/operators``
     Linear and nonlinear operators for acquisition models, including
     ``FourierOp`` and ``SensitivityOp``.

@@ -50,8 +50,9 @@ reconstruction.
 Quantitative imaging
 --------------------
 The T1 challenge starts from DICOM images and fits a signal model. Cardiac
-fingerprinting and continuous gradient-echo T1 mapping require familiarity
-with signal models, autograd and iterative optimization. Check the download
+fingerprinting uses dictionary matching, while continuous gradient-echo T1
+mapping fits a signal model using autograd and iterative optimization.
+Check the download
 settings and optimization loops before running these fits.
 
 .. toctree::
@@ -63,8 +64,9 @@ settings and optimization loops before running these fits.
 
 Learning and differentiable optimization
 ----------------------------------------
-The quantitative imaging notebooks use autograd to fit signal models through
-a composed loss. For learned reconstruction, :doc:`operators` explains how
+The T1-fitting notebooks use autograd to fit signal models through a composed
+loss; cardiac fingerprinting matches reconstructed signals to a dictionary.
+For learned reconstruction, :doc:`operators` explains how
 to keep gradients through an acquisition model and manage tuple outputs.
 ``mr2.nn`` provides neural network components; check each module's return
 type, since some return a tensor and others return tuples.

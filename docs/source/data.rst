@@ -19,7 +19,9 @@ different singleton axes. For a Cartesian trajectory, ``kx`` can vary along
 ``k0`` while ``ky`` varies along ``k1``. Dataclasses can reduce repeated values
 to singleton axes to save storage.
 
-Physical quantities use SI units: meters, seconds and radians. Matrix sizes
+Physical quantities generally use SI units: meters, seconds and radians.
+Check field-specific units: `mr2.data.AcqInfo.sample_time_us` is in microseconds.
+Matrix sizes
 and acquisition indices are counts. Trajectory coordinates use encoding-grid
 units: a full Cartesian axis of length 128 normally spans -64 through 63.
 `mr2.data.SpatialDimension` is a dataclass with ``z``, ``y`` and ``x`` fields.
@@ -77,7 +79,7 @@ form a suitable acquisition.
     # indexed.shape is (2, 2, 4, 1, 2, 16)
     paired = kdata[..., [1, 3], [2, 4]]  # (2, 2, 4, 1, 1, 1)
     points = kdata[..., torch.eye(8, 16, dtype=torch.bool)]
-    # points.shape is (8, 2, 4, 1, 1, 1): selected y/x pairs move to the front
+    # points.shape is (8, 2, 4, 1, 1, 1): selected k1/k0 pairs move to the front
     leading = kdata[None]            # (1, 2, 4, 1, 8, 16)
 
 Integers and positive-step slices return tensor views. Negative slice steps
@@ -132,7 +134,7 @@ Device, precision and gradients
     assert double.data.dtype == torch.complex128
     assert double.traj.kx.dtype == torch.float64
     assert double.header.acq_info.idx.k1.dtype == torch.int64
-    detached = kdata.detach()
+    detached = kdata.clone().detach()
     copied = kdata.clone()
     contiguous = kdata.apply(
         lambda value: value.contiguous() if isinstance(value, torch.Tensor) else value
@@ -140,12 +142,19 @@ Device, precision and gradients
 
 ``to`` moves nested tensors and changes floating-point precision while
 preserving real, complex and integer kinds. A real dtype argument sets the
-precision of complex fields too, preserving their imaginary parts. ``to`` may share unchanged
-tensors; ``clone`` copies tensor storage and preserves autograd connections.
-``detach`` removes gradient tracking but can share storage. ``apply`` clones
-and transforms fields recursively; ``apply_`` changes the object in place.
-The callback receives every nested field, including trajectory and header
-tensors. Return non-tensor fields unchanged when appropriate.
+precision of complex fields too, preserving their imaginary parts. ``to``
+may share unchanged tensors. ``clone`` copies tensor storage and preserves
+graph connections for tensor fields. For nested modules such as a trainable
+`mr2.data.Rotation`, it creates new parameter leaves instead.
+
+``detach`` shares tensor storage. It can also detach tensors in the original
+container's shared nested dataclasses; clone first to avoid changing them.
+It leaves nested module parameters, including trainable rotations, attached
+to their graphs.
+
+``apply`` clones and transforms fields recursively; ``apply_`` changes the
+object in place. The callback receives every nested field, including
+trajectory and header tensors. Return non-tensor fields unchanged when appropriate.
 
 Storage and interchange
 -----------------------
@@ -160,7 +169,9 @@ headers. Reload the file with the matching class's ``from_file`` method.
 The file contains tensor values without their computation graph.
 
 For scanner raw data, use ``KData.from_file(path, trajectory_calculator)`` for
-ISMRMRD HDF5, or ``KData.from_ismrmrd`` for an XML header and acquisitions.
+ISMRMRD HDF5. For serialized ISMRMRD streams, pass
+``file_format='ismrmrd-stream'``. ``KData.from_ismrmrd`` requires an XML header,
+acquisitions and a trajectory calculator or `mr2.data.KTrajectory`.
 ``KData.to_file`` writes ISMRMRD. ``IData.from_file`` reads MR2, DICOM files or
 folders, and BART arrays; BART image imports require a reference header.
 ``IData.to_dicom_folder`` and ``IData.to_nifti`` export images. NIfTI import is

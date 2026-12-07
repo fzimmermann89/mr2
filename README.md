@@ -27,6 +27,7 @@ Each entry in the [docs version](https://fzimmermann89.github.io/mr2/#overview) 
 ```python
 import mr2
 
+# Stored trajectory coordinates must use encoding-matrix units.
 trajectory = mr2.data.traj_calculators.KTrajectoryIsmrmrd()
 kdata = mr2.data.KData.from_file('acquisition.h5', trajectory)
 recon = mr2.algorithms.reconstruction.DirectReconstruction(kdata)

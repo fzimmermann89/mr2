@@ -15,7 +15,7 @@ Install MRtwo from `PyPI <https://pypi.org/project/mrtwo/>`_::
 
 For the example notebooks, install their dependencies too::
 
-    pip install mrtwo[notebooks]
+    pip install "mrtwo[notebooks]"
 
 For the development version on git/main, install from GitHub::
 
@@ -85,8 +85,9 @@ calculates them for a known sampling scheme, or uses a
 :doc:`_notebooks/comparison_trajectory_calculators` for the choices.
 
 `~mr2.data.KData.from_file` also reads MR2 storage, which includes its
-trajectory. Reconstruction servers can pass an XML header and received
-acquisitions to `~mr2.data.KData.from_ismrmrd` without an intermediate file.
+trajectory. Reconstruction servers can pass an XML header, received
+acquisitions and a trajectory calculator or `mr2.data.KTrajectory` to
+`~mr2.data.KData.from_ismrmrd` without an intermediate file.
 
 
 .. note::
@@ -101,6 +102,9 @@ acquisitions to `~mr2.data.KData.from_ismrmrd` without an intermediate file.
     The trajectory is expected to be defined within the space of the `encoding_matrix`, e.g. if the
     `encoding_matrix` is defined as ``(z=1, y=256, x=256)``, then a fully sampled Cartesian trajectory without partial
     echo or partial Fourier is expected to be within ``[-128, 127]`` along both readout and phase encoding.
+    ``KTrajectoryIsmrmrd()`` reads stored coordinates as-is by default.
+    For coordinates in a different scale, ``KTrajectoryIsmrmrd(normalize=True)``
+    rescales them to the encoding matrix; check that this scaling matches your acquisition.
 
 Preparation for reconstruction
 ------------------------------

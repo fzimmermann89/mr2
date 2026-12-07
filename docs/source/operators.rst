@@ -29,7 +29,8 @@ return a tensor. Check the return type before unpacking a network's output.
 
 ``A @ B`` applies ``B`` first, then passes its output tuple as inputs to ``A``.
 For MRI, ``fourier_op @ sensitivity_op`` maps an image to coil k-space.
-``A.H`` is the adjoint, defined by the complex inner product identity.
+For linear operators, ``A.H`` is the adjoint, defined by the complex inner
+product identity.
 It generally differs from the inverse: applying an undersampled Fourier
 operator's adjoint backprojects the measured samples without recovering the
 missing measurements. ``A.gram`` computes ``A.H @ A`` and can use an optimized
@@ -37,12 +38,14 @@ implementation.
 
 Algebra and block operators
 ---------------------------
-``A + B`` sums corresponding outputs for compatible operators. For linear
-operators, ``w * A`` weights the output and ``A * w`` weights the input.
+``A + B`` sums corresponding outputs for compatible operators.
+``w * A`` weights the output and ``A * w`` weights the input for both linear
+and nonlinear operators.
 A tensor weight must broadcast at the corresponding stage; these expressions
-need not agree. Adjoint weights are complex conjugated.
+need not agree. For linear operators, adjoint weights are complex conjugated.
 
-``A | B`` forms a horizontal block row: it takes two inputs and sums
+For linear operands, ``A | B`` forms a horizontal block row: it takes two
+inputs and sums
 ``A(x) + B(z)``. ``A % B`` forms a vertical block column: it takes one input
 and returns two outputs as a tuple. Block stacking keeps the tensors separate.
 The adjoint exchanges block rows and columns and sums their contributions.
@@ -95,8 +98,12 @@ algorithm's differentiation support and memory requirements before using it
 inside a trainable model.
 
 Move models with ``op.to(device)`` and inputs with ``x.to(device)`` before
-calling them. Construct tensor weights and other plain tensor attributes on
-the chosen device: module ``to`` moves parameters and registered buffers,
-not arbitrary tensor attributes. Use compatible real/complex dtypes. The
-dataclass ``to`` method preserves tensor kinds as described in :doc:`data`;
-a generic module dtype cast follows PyTorch's conversion rules.
+calling them. MRtwo operators register ordinary tensor attributes without
+gradients as buffers, so ``to`` moves and casts these weights too.
+Place gradient-tracking tensors that aren't parameters, and tensors inside
+Python containers, on the target device yourself. Plain ``torch.nn.Module``
+subclasses also require explicit handling of unregistered tensor attributes.
+
+Use compatible real/complex dtypes. The dataclass ``to`` method preserves
+tensor kinds as described in :doc:`data`; a generic module dtype cast follows
+PyTorch's conversion rules.
