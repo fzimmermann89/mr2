@@ -59,10 +59,13 @@ article section:first-child > h2:first-child,
 /* Fully qualified API names are long; let them break instead of overflowing on small screens. */
 article h1,
 article h2,
-article h3,
+article h3 {
+    overflow-wrap: anywhere;
+}
+
 .sidebar-tree .reference,
 .toc-tree .reference {
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
 }
 
 .rubric {
@@ -95,6 +98,25 @@ article td a.reference:hover {
 
 .sidebar-logo {
     max-width: 9rem;
+}
+
+/* Furo keeps the sidebar at 15em and leaves the rest of its column empty; use that space for long names. */
+.sidebar-container {
+    width: 100%;
+    max-width: 24em;
+}
+
+/* Wide enough for the longest class names; below 67em Furo turns the sidebar into a drawer. */
+@media (min-width: 67em) {
+    .sidebar-drawer {
+        min-width: 19em;
+    }
+
+    /* Let the content column shrink, so wide notebook cells scroll instead of widening the page. */
+    .main,
+    .content {
+        min-width: 0;
+    }
 }
 
 .sidebar-tree .toctree-l1 > .reference {
@@ -550,11 +572,6 @@ body {
 }
 
 @media (min-width: 82em) {
-    /* Let wide notebook cells scroll instead of pushing the table of contents off the page. */
-    .main {
-        min-width: 0;
-    }
-
     .content {
         width: 100%;
         max-width: 62em;
@@ -569,7 +586,6 @@ body {
 
     .sidebar-drawer {
         width: calc(50% - 31em);
-        min-width: 15em;
     }
 }
 
