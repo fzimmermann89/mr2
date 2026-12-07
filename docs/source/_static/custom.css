@@ -80,7 +80,7 @@ article a.reference.internal {
     text-decoration: none;
 }
 
-article p a.reference:hover,
+article p a.reference:not(.sd-btn):hover,
 article li a.reference:hover,
 article td a.reference:hover {
     text-decoration: underline;
@@ -231,10 +231,15 @@ dl.field-list > dt {
 
 /* ---------- Code and notebooks ---------- */
 
-div.highlight,
-.highlight pre {
+/* body[data-theme] outranks the background of the dark Pygments style. */
+body[data-theme] .highlight,
+body[data-theme] .highlight pre {
     background: var(--mr2-surface);
     border-radius: var(--mr2-radius);
+}
+
+body[data-theme] .highlight button.copybtn {
+    background-color: var(--mr2-surface);
 }
 
 div[class*="highlight-"] {
@@ -268,13 +273,13 @@ div.cell_output img {
 }
 
 /* Figures are drawn for white backgrounds; give them a matching plate in dark mode. */
-body[data-theme="dark"] article img {
+body[data-theme="dark"] article img:not([src^="http"]) {
     background: #fff;
     padding: 0.25rem;
 }
 
 @media (prefers-color-scheme: dark) {
-    body:not([data-theme="light"]) article img {
+    body:not([data-theme="light"]) article img:not([src^="http"]) {
         background: #fff;
         padding: 0.25rem;
     }
@@ -289,6 +294,7 @@ div.cell details.hide {
 }
 
 div.cell details.hide > summary {
+    border: none;
     padding: 0.5rem 0.75rem;
     font-size: 0.9rem;
     color: var(--color-foreground-secondary);
@@ -458,27 +464,29 @@ section.mr2-landing > h1 {
     text-decoration: none;
 }
 
+/* sphinx-design and Furo set button colours, card shadows and title weights with !important. */
 .mr2-buttons .sd-btn-outline-secondary {
-    border-color: var(--mr2-border);
-    color: var(--color-foreground-primary);
+    border-color: var(--mr2-border) !important;
+    color: var(--color-foreground-primary) !important;
 }
 
-.mr2-buttons .sd-btn-outline-secondary:hover {
-    border-color: var(--color-brand-content);
-    background: var(--mr2-surface);
-    color: var(--color-brand-content);
+.mr2-buttons .sd-btn-outline-secondary:hover,
+.mr2-buttons .sd-btn-outline-secondary:focus {
+    border-color: var(--color-brand-content) !important;
+    background: var(--mr2-surface) !important;
+    color: var(--color-brand-content) !important;
 }
 
 .sd-card.mr2-code-card {
     border: 1px solid var(--mr2-border);
     border-radius: 10px;
-    box-shadow: 0 6px 24px rgba(26, 79, 139, 0.12);
+    box-shadow: 0 6px 24px rgba(26, 79, 139, 0.12) !important;
 }
 
 .mr2-code-card .sd-card-title {
     font-family: var(--font-stack--monospace);
     font-size: 0.8rem;
-    font-weight: 400;
+    font-weight: 400 !important;
     color: var(--color-foreground-muted);
 }
 
@@ -512,7 +520,7 @@ section.mr2-landing > h1 {
 
 .mr2-cards .sd-card-title {
     font-size: 1rem;
-    font-weight: 650;
+    font-weight: 650 !important;
     color: var(--color-foreground-primary);
 }
 
@@ -588,7 +596,8 @@ body article .mr2-overview img {
 .mr2-overview a:hover,
 .mr2-overview a:focus-visible {
     background: rgba(31, 95, 168, 0.15);
-    outline: 2px solid var(--color-brand-content);
+    /* The figure stays white in dark mode, so use the dark brand colour in both themes. */
+    outline: 2px solid #1f5fa8;
 }
 
 /* ---------- Small screens ---------- */
