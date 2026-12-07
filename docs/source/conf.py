@@ -11,6 +11,7 @@ import sys
 from html import escape
 from pathlib import Path
 from typing import get_overloads
+from urllib.parse import quote
 
 import nbformat
 import sphinx.util.inspect
@@ -101,7 +102,7 @@ def get_build_info() -> dict[str, str | bool]:
         sha = pull_request['head']['sha']
     elif os.environ.get('GITHUB_ACTIONS'):
         branch = os.environ.get('GITHUB_REF_NAME', '')
-        source, source_url = branch, f'{repo_url}/tree/{branch}'
+        source, source_url = branch, f'{repo_url}/tree/{quote(branch, safe="")}'
         sha = os.environ.get('GITHUB_SHA', '')
     else:
 
