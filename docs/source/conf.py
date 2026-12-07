@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+from html import escape
 from pathlib import Path
 from typing import get_overloads
 
@@ -143,9 +144,12 @@ html_theme_options = {
     'top_of_page_buttons': [],
     'announcement': ''
     if build_info['is_main']
-    else f'Preview: {build_info["source"]}, commit {build_info["sha"]}. '
-    'Documentation of the main branch: '
-    '<a href="https://fzimmermann89.github.io/mr2/">fzimmermann89.github.io/mr2</a>',
+    else (
+        f'Preview: {escape(str(build_info["source"]))}'
+        + (f', commit {escape(str(build_info["sha"]))}' if build_info['sha'] else '')
+        + '. Documentation of the main branch: '
+        '<a href="https://fzimmermann89.github.io/mr2/">fzimmermann89.github.io/mr2</a>'
+    ),
     'light_css_variables': {
         'font-stack': 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
         'font-stack--monospace': 'ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace',

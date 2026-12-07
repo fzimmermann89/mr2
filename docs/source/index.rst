@@ -87,19 +87,19 @@ Start here
       :link: user_guide
       :link-type: doc
 
-      Install the package, download an acquisition and display your first reconstruction.
+      Install MRtwo and read about loading data and reconstruction.
 
    .. grid-item-card:: Work with your data
       :link: data
       :link-type: doc
 
-      Axes, units, broadcasting, indexing and file formats of the data containers.
+      Tensor axes, units and selection rules for data containers.
 
    .. grid-item-card:: Learn by application
       :link: examples
       :link-type: doc
 
-      Complete notebooks for reconstruction, quantitative imaging and learning, grouped by task.
+      Examples of reconstruction and quantitative parameter estimation.
 
    .. grid-item-card:: Find an API
       :link: api

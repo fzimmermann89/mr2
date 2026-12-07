@@ -573,6 +573,7 @@ body {
 }
 
 body article .mr2-overview img {
+    background: transparent;
     display: block;
     width: 100%;
     padding: 0;
