@@ -5,9 +5,9 @@
 <nav class="mr2-breadcrumbs" aria-label="Breadcrumb">
   <a href="{{ pathto(root_doc) }}">MR²</a>
   {%- for parent in parents %}
-  <span class="mr2-breadcrumbs-separator">/</span><a href="{{ parent.link|e }}">{{ parent.title }}</a>
+  <span class="mr2-breadcrumbs-separator" aria-hidden="true">/</span><a href="{{ parent.link|e }}">{{ parent.title }}</a>
   {%- endfor %}
-  <span class="mr2-breadcrumbs-separator">/</span><span aria-current="page">{{ title }}</span>
+  <span class="mr2-breadcrumbs-separator" aria-hidden="true">/</span><span aria-current="page">{{ title }}</span>
 </nav>
 {%- endif %}
 {{ super() }}

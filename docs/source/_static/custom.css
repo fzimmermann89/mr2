@@ -509,11 +509,11 @@ section.mr2-landing > h1 {
 .mr2-cards .sd-card {
     border: 1px solid var(--mr2-border);
     border-radius: 8px;
-    box-shadow: none;
+    box-shadow: none !important;
     transition: border-color 0.15s ease-out, transform 0.15s ease-out;
 }
 
-.mr2-cards .sd-card:hover {
+.mr2-cards .sd-card-hover:hover {
     border-color: var(--color-brand-content);
     transform: translateY(-1px);
 }
@@ -550,6 +550,11 @@ body {
 }
 
 @media (min-width: 82em) {
+    /* Let wide notebook cells scroll instead of pushing the table of contents off the page. */
+    .main {
+        min-width: 0;
+    }
+
     .content {
         width: 100%;
         max-width: 62em;
@@ -580,7 +585,8 @@ body {
     min-width: 40rem;
 }
 
-body article .mr2-overview img {
+/* :not([src^="http"]) keeps this rule ahead of the dark-mode image plate. */
+body article .mr2-overview img:not([src^="http"]) {
     background: transparent;
     display: block;
     width: 100%;
