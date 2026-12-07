@@ -72,17 +72,18 @@ def test_parameter_gradients(shape: tuple[int, int, int], dtype: torch.dtype) ->
         torch.testing.assert_close(grad, ref, atol=1e-8, rtol=1e-8)
 
 
-def test_shared_and_derived_coefficients() -> None:
-    """Shared ancestors and derived attributes receive each partial derivative once."""
-    a = matrix(3, 3, 3, torch.float64).requires_grad_()
-    b = torch.randn(3, dtype=a.dtype)
-    g = torch.randn_like(b)
+@pytest.mark.parametrize('device', ['cpu', pytest.param('cuda', marks=pytest.mark.cuda)])
+def test_shared_and_derived_coefficients(device: str) -> None:
+    """The solution and gradients for a shared coefficient and RHS agree with a dense solve."""
+    a = matrix(4, 3, 3, torch.complex128).to(device).requires_grad_()
+    b = torch.randn(4, dtype=a.dtype, device=device, requires_grad=True)
     op = EinsumOp(a) + EinsumOp(2 * a)
     actual = op.pinv(tolerance=1e-11)(b)[0]
-    expected = torch.linalg.solve(3 * a, b)
-    grad = torch.autograd.grad(actual, a, g, retain_graph=True)[0]
-    ref = torch.autograd.grad(expected, a, g)[0]
-    torch.testing.assert_close(grad, ref, atol=1e-8, rtol=1e-8)
+    expected = torch.linalg.pinv(3 * a) @ b
+    g = torch.randn_like(expected)
+    grads = torch.autograd.grad(actual, (a, b), g)
+    refs = torch.autograd.grad(expected, (a, b), g)
+    torch.testing.assert_close((actual, *grads), (expected, *refs), check_device=True, atol=1e-8, rtol=1e-8)
 
 
 def test_moving_nullspace() -> None:
