@@ -2,7 +2,8 @@
 
 import torch
 
-from mr2.operators.LinearOperator import LinearOperator
+from mr2.operators.IdentityOp import IdentityOp
+from mr2.operators.LinearOperator import LinearOperator, LinearOperatorElementwiseProductRight
 from mr2.utils.typing import HasTensorData
 
 
@@ -95,10 +96,7 @@ class ZeroOp(LinearOperator):
         return self
 
     def _pinv(self, *, tolerance: float, max_iterations: int) -> LinearOperator:  # noqa: ARG002
-        """Return a pseudoinverse using the verified structure of this operator."""
+        """Return zero on the input space, preserving its zero derivative."""
         if not self.keep_shape:
             raise ValueError('Cannot pseudoinvert a shape-free ZeroOp; use keep_shape=True.')
-        from mr2.operators.IdentityOp import IdentityOp
-        from mr2.operators.PseudoInverseOp import _DiagonalPseudoInverse
-
-        return _DiagonalPseudoInverse(IdentityOp() * torch.tensor(0.0), '_scalar')
+        return LinearOperatorElementwiseProductRight(IdentityOp(), 0)

@@ -12,7 +12,7 @@ import torch
 from typing_extensions import Self, Unpack, overload
 
 from mr2.operators.LinearOperator import LinearOperator, LinearOperatorSum
-from mr2.operators.Operator import Operator, OperatorComposition, Tin2
+from mr2.operators.Operator import Operator, Tin2
 from mr2.operators.ZeroOp import ZeroOp
 
 if TYPE_CHECKING:
@@ -326,7 +326,7 @@ class LinearOperatorMatrix(Operator[Unpack[tuple[torch.Tensor, ...]], tuple[torc
                 new_operators.append(new_row)
             return self.__class__(new_operators)
         if isinstance(other, Operator):
-            return OperatorComposition(self, other)
+            return super().__matmul__(other)
         return NotImplemented
 
     @property

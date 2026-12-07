@@ -5,14 +5,13 @@ from __future__ import annotations
 import copy
 import math
 from collections.abc import Sequence
-from functools import cached_property
 from typing import TYPE_CHECKING, Any, cast
 
 import torch
 from torch.autograd.function import once_differentiable
 from typing_extensions import Unpack
 
-from mr2.operators.ConjugateGradientOp import ConjugateGradientOp
+from mr2.algorithms.optimizers.cg import OperatorMatrixLikeCallable, cg
 from mr2.operators.LinearOperator import (
     LinearOperator,
     LinearOperatorElementwiseProductLeft,
@@ -25,7 +24,6 @@ if TYPE_CHECKING:
     from mr2.operators.SensitivityOp import SensitivityOp
 
 Source = LinearOperator | LinearOperatorMatrix
-Scaled = LinearOperatorElementwiseProductLeft | LinearOperatorElementwiseProductRight
 Vectors = tuple[torch.Tensor, ...]
 
 
@@ -55,21 +53,15 @@ def _snapshot(source: Source) -> tuple[Source, Vectors, Vectors]:
         if id(value) in memo:
             return memo[id(value)]
         if isinstance(value, torch.Tensor):
-            result = value.detach().requires_grad_(value.requires_grad)
-            originals.append(value)
+            # A precomputed inference buffer has no version counter for backward.
+            tensor = value.clone() if value.is_inference() else value
+            result = tensor.detach().requires_grad_(tensor.requires_grad)
+            originals.append(tensor)
             leaves.append(result)
         elif isinstance(value, torch.nn.Module):
             result = copy.copy(value)
             memo[id(value)] = result
-            # Rebuild derived caches from the snapshot leaves, including Grams
-            # whose coefficients or dtype/device may have changed since caching.
-            cached = {
-                key
-                for cls in type(value).__mro__
-                for key, item in vars(cls).items()
-                if isinstance(item, cached_property)
-            }
-            result.__dict__ = {key: visit(item) for key, item in vars(value).items() if key not in cached}
+            result.__dict__ = {key: visit(item) for key, item in vars(value).items()}
         elif isinstance(value, dict):
             result = value.copy()
             memo[id(value)] = result
@@ -90,14 +82,8 @@ def _snapshot(source: Source) -> tuple[Source, Vectors, Vectors]:
     return cast(Source, visit(source)), tuple(originals), tuple(leaves)
 
 
-def _check_vectors(values: Vectors, reference: Vectors | None = None) -> None:
-    if not values or any(not (v.is_floating_point() or v.is_complex()) for v in values):
-        raise ValueError('Pseudoinverse actions require floating-point or complex tensors.')
-    if any(not torch.isfinite(v).all() for v in values):
-        raise RuntimeError('Nonfinite value in pseudoinverse action.')
-    if reference is not None and (
-        len(values) != len(reference) or any(a.shape != b.shape for a, b in zip(values, reference, strict=True))
-    ):
+def _check_shapes(values: Vectors, reference: Vectors) -> None:
+    if tuple(v.shape for v in values) != tuple(v.shape for v in reference):
         raise ValueError('Pseudoinverse requires a fixed domain and a shape-compatible true adjoint.')
 
 
@@ -112,35 +98,35 @@ def _norm(values: Vectors) -> torch.Tensor:
 
 def _solve(source: Source, rhs: Vectors, tolerance: float, max_iterations: int) -> Vectors:
     """Apply a pseudoinverse from zero, accepting only a fresh normal residual."""
-    _check_vectors(rhs)
+    if not rhs or any(not (v.is_floating_point() or v.is_complex()) for v in rhs):
+        raise ValueError('Pseudoinverse actions require floating-point or complex tensors.')
+    if any(not v.isfinite().all() for v in rhs):
+        raise RuntimeError('Nonfinite input in pseudoinverse action.')
     normal_rhs = source.adjoint(*rhs)
-    _check_vectors(normal_rhs)
-    if all(not torch.count_nonzero(v) for v in normal_rhs):
-        zeros = tuple(torch.zeros_like(v) for v in normal_rhs)
-        _check_vectors(source(*zeros), rhs)
-        return zeros
+    if not normal_rhs or any(not (v.is_floating_point() or v.is_complex()) for v in normal_rhs):
+        raise ValueError('Pseudoinverse requires a floating-point or complex adjoint on a fixed domain.')
     norm = _norm(normal_rhs)
-    # CGOp currently computes its own norm by squaring; reject scales it cannot
-    # represent, rather than silently treating a nonzero problem as zero.
-    squared = sum((v.abs().square().sum() for v in normal_rhs), start=norm.new_zeros(()))
-    if not torch.isfinite(squared) or squared == 0:
-        raise RuntimeError('Pseudoinverse right-hand side exceeds the numerical range of CG.')
-    normal = source.gram
-    solver = ConjugateGradientOp(
-        lambda *_: normal,
-        lambda *_: normal_rhs,
-        implicit_backward=False,
-        tolerance=tolerance,
-        max_iterations=max_iterations,
-    )
-    solution = solver()
-    _check_vectors(solution, normal_rhs)
+    if not norm.isfinite():
+        raise RuntimeError('Nonfinite normal right-hand side in pseudoinverse action.')
+    if norm == 0:
+        _check_shapes(source(*normal_rhs), rhs)
+        return normal_rhs
+    # Scaling protects CG's squared inner products. Its recursive residual
+    # needs a little headroom for the independently evaluated residual below.
+    unit_rhs = tuple(v / norm for v in normal_rhs)
+    # A cached Fourier kernel must remain usable by autograd even when its
+    # first application happens during inference.
+    with torch.inference_mode(False), torch.no_grad():
+        normal = cast(OperatorMatrixLikeCallable, source.gram)
+    unit_solution = cg(normal, unit_rhs, tolerance=tolerance / 2, max_iterations=max_iterations)
+    solution = tuple(v * norm for v in unit_solution)
+    _check_shapes(solution, normal_rhs)
     prediction = source(*solution)
-    _check_vectors(prediction, rhs)
+    _check_shapes(prediction, rhs)
     residual = source.adjoint(*(b - ax for b, ax in zip(rhs, prediction, strict=True)))
-    _check_vectors(residual, normal_rhs)
+    _check_shapes(residual, normal_rhs)
     relative_residual = (_norm(residual) / norm).item()
-    if relative_residual > tolerance:
+    if not relative_residual <= tolerance or any(not v.isfinite().all() for v in solution):
         raise RuntimeError(
             f'Pseudoinverse did not meet tolerance {tolerance:g}: '
             f'normal residual {relative_residual:g}, iteration budget {max_iterations}.'
@@ -158,17 +144,15 @@ class _PseudoInverseFunction(torch.autograd.Function):
         leaves: Vectors,
         tolerance: float,
         max_iterations: int,
+        solution: Vectors,
         n_rhs: int,
         *tensors: torch.Tensor,
     ) -> Vectors:
-        """Solve without retaining the CG iteration graph."""
-        rhs = tensors[:n_rhs]
-        solution = _solve(source, rhs, tolerance, max_iterations)
+        """Attach the implicit derivative to an already computed solution."""
         ctx.source, ctx.leaves = source, leaves
         ctx.tolerance, ctx.max_iterations, ctx.n_rhs = tolerance, max_iterations, n_rhs
         ctx.n_solution = len(solution)
         ctx.save_for_backward(*solution, *tensors)
-        ctx.set_materialize_grads(True)
         return solution
 
     @staticmethod
@@ -176,7 +160,7 @@ class _PseudoInverseFunction(torch.autograd.Function):
     def backward(ctx: Any, *grad_output: torch.Tensor) -> tuple:  # noqa: ANN401
         """Apply the constant-rank VJP, including residual and nullspace terms."""
         saved = ctx.saved_tensors  # also checks versions of fixed source buffers
-        solution = saved[: ctx.n_solution]
+        solution = tuple(v.detach() for v in saved[: ctx.n_solution])
         rhs = saved[ctx.n_solution : ctx.n_solution + ctx.n_rhs]
         source = ctx.source
         with torch.no_grad():
@@ -207,13 +191,27 @@ class _PseudoInverseFunction(torch.autograd.Function):
                     )
                     for (index, _), grad in zip(active, grads, strict=True):
                         coefficient_grads[index] = grad
-        return (None, None, None, None, None, *z, *coefficient_grads)
+        # A real RHS can be promoted by a complex operator. Its gradient lives
+        # in the real input space even though the coefficient VJP needs all of z.
+        rhs_grads = tuple(zi if b.is_complex() else zi.real for zi, b in zip(z, rhs, strict=True))
+        return (None, None, None, None, None, None, *rhs_grads, *coefficient_grads)
 
 
 def _apply(source: Source, rhs: Vectors, tolerance: float, max_iterations: int) -> Vectors:
-    """Freeze tensor state for this call and expose original tensors to autograd."""
+    """Solve on the live source, then freeze the coefficients needed by backward."""
+    if isinstance(source, LinearOperatorMatrix):
+        # A cached block Gram can contain products of coefficients since replaced.
+        # Keep the fresh block Gram local and reuse the constituent Fourier caches.
+        source = copy.copy(source)
+        vars(source).pop('gram', None)
+    with torch.no_grad():
+        solution = _solve(source, rhs, tolerance, max_iterations)
+    if not torch.is_grad_enabled():
+        return solution
     snapshot, originals, leaves = _snapshot(source)
-    return _PseudoInverseFunction.apply(snapshot, leaves, tolerance, max_iterations, len(rhs), *rhs, *originals)
+    return _PseudoInverseFunction.apply(
+        snapshot, leaves, tolerance, max_iterations, solution, len(rhs), *rhs, *originals
+    )
 
 
 class PseudoInverseOp(LinearOperator):
@@ -224,12 +222,14 @@ class PseudoInverseOp(LinearOperator):
     residual is not a solution-error or numerical-rank guarantee. Normal equations
     square the positive-spectrum condition number. No damping or rank cutoff is used.
 
-    Backward uses the constant-rank pseudoinverse derivative, including range and
-    nullspace terms for coefficient gradients. Source tensors must be stored in
-    module attributes or tensor containers, not closures or opaque objects.
+    Backward uses one adjoint solve for the data gradient. Differentiating a
+    coefficient at constant rank takes two additional solves for the residual
+    and nullspace terms. Store coefficient tensors in module attributes or in
+    lists, dictionaries or plain tuples so autograd can track them.
     The source must provide a genuine adjoint and differentiable coefficient
     actions. Existing input-only custom backward rules cannot supply coefficient
-    gradients. Geometry must remain fixed through backward. Higher derivatives,
+    gradients. Keep the source geometry fixed for the lifetime of its Gram cache.
+    Attribute replacement between forward and backward is supported. Higher derivatives,
     JVP and vmap are unsupported for the numerical fallback.
     """
 
@@ -291,9 +291,8 @@ class PseudoInverseMatrixOp(Operator[Unpack[tuple[torch.Tensor, ...]], tuple[tor
 
 def _safe_reciprocal(x: torch.Tensor) -> torch.Tensor:
     """Reciprocate nonzero entries without evaluating division by zero."""
-    nonzero = x != 0
-    denominator = torch.where(nonzero, x, torch.ones_like(x))
-    return torch.where(nonzero, denominator.reciprocal(), torch.zeros_like(x))
+    zero = x == 0
+    return x.masked_fill(zero, 1).reciprocal().masked_fill(zero, 0)
 
 
 class _GatherPseudoInverse(LinearOperator):
@@ -305,12 +304,11 @@ class _GatherPseudoInverse(LinearOperator):
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor]:
         assembled = self.source.adjoint(x)[0]
-        counts = self.source.adjoint(torch.ones_like(x))[0]
+        counts = self.source.adjoint(torch.ones_like(x.real))[0]
         return (assembled * _safe_reciprocal(counts),)
 
     def adjoint(self, x: torch.Tensor) -> tuple[torch.Tensor]:
-        template = self.source(x)[0]
-        counts = self.source.adjoint(torch.ones_like(template))[0]
+        counts = self.source.adjoint(*self.source(torch.ones_like(x.real)))[0]
         return self.source(x * _safe_reciprocal(counts))
 
 
@@ -321,32 +319,29 @@ class _SensitivityPseudoInverse(LinearOperator):
         super().__init__()
         self.source = source
 
-    def _weights(self, x: torch.Tensor) -> torch.Tensor:
+    def _weights(self, x: torch.Tensor, *, adjoint: bool) -> torch.Tensor:
         csm = self.source.csm_tensor
-        if (
-            csm.ndim < 4
-            or x.ndim < 4
-            or x.shape[-4] != 1
-            or torch.broadcast_shapes(x.shape, csm.shape)[-4:] != (csm.shape[-4], *x.shape[-3:])
-            or torch.broadcast_shapes(x.shape, csm.shape)[:-4] != x.shape[:-4]
-        ):
-            raise ValueError('Sensitivity pseudoinverse requires a singleton coil and fully expanded noncoil domain.')
-        return _safe_reciprocal(csm.abs().square().sum(-4, keepdim=True))
+        if x.ndim < 4 or csm.ndim < 4 or x.shape[-4] != (1 if adjoint else csm.shape[-4]):
+            raise ValueError(
+                'Sensitivity pseudoinverse requires coil images in forward and a singleton coil in adjoint.'
+            )
+        coil_shape = (*x.shape[:-4], csm.shape[-4], *x.shape[-3:])
+        if torch.broadcast_shapes(csm.shape, coil_shape) != coil_shape:
+            raise ValueError('Sensitivity pseudoinverse requires fully expanded noncoil dimensions.')
+
+        # Scale each coil vector before squaring. The scale cancels from the
+        # formula, and avoids overflow or underflow of unscaled coil power.
+        csm = csm.to(torch.promote_types(csm.dtype, x.real.dtype))
+        scale = csm.detach().abs().amax(-4, keepdim=True)
+        scale = scale.masked_fill(scale == 0, 1)
+        unit = csm / scale
+        return unit * _safe_reciprocal(unit.abs().square().sum(-4, keepdim=True)) / scale
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor]:
-        csm = self.source.csm_tensor
-        if (
-            x.ndim < 4
-            or csm.ndim < 4
-            or x.shape[-4] != csm.shape[-4]
-            or torch.broadcast_shapes(x.shape, csm.shape) != x.shape
-        ):
-            raise ValueError('Sensitivity pseudoinverse input must have the fully expanded coil-image shape.')
-        combined = self.source.adjoint(x)[0]
-        return (combined * self._weights(combined),)
+        return ((self._weights(x, adjoint=False).conj() * x).sum(-4, keepdim=True),)
 
     def adjoint(self, x: torch.Tensor) -> tuple[torch.Tensor]:
-        return self.source(x * self._weights(x))
+        return (self._weights(x, adjoint=True) * x,)
 
 
 class _DiagonalPseudoInverse(LinearOperator):
@@ -360,8 +355,10 @@ class _DiagonalPseudoInverse(LinearOperator):
         weights = getattr(self.source, self.attribute)
         if weights is None:
             return x.new_ones(())
-        if not isinstance(weights, torch.Tensor):
-            weights = x.new_tensor(weights)
+        if isinstance(weights, torch.Tensor):
+            weights = weights.to(torch.promote_types(x.real.dtype, weights.dtype))
+        else:
+            weights = torch.as_tensor(weights, dtype=torch.result_type(x, weights), device=x.device)
         if torch.broadcast_shapes(x.shape, weights.shape) != x.shape:
             raise ValueError('Diagonal pseudoinverse coefficients must not expand the input shape.')
         return _safe_reciprocal(weights)
@@ -373,33 +370,29 @@ class _DiagonalPseudoInverse(LinearOperator):
         return (x * self._weights(x).conj(),)
 
 
-class _ScalarPseudoInverse(LinearOperator):
+class _ScalarPseudoInverse(_DiagonalPseudoInverse):
     """Apply a source pseudoinverse with live scalar normalization."""
 
-    def __init__(self, source: Scaled, tolerance: float, max_iterations: int) -> None:
-        super().__init__()
-        self.source = source
-        self.tolerance, self.max_iterations = tolerance, max_iterations
+    source: LinearOperatorElementwiseProductLeft | LinearOperatorElementwiseProductRight
+
+    def __init__(
+        self,
+        source: LinearOperatorElementwiseProductLeft | LinearOperatorElementwiseProductRight,
+        tolerance: float,
+        max_iterations: int,
+    ) -> None:
+        super().__init__(source, '_scalar')
         self.inverse = source._operator.pinv(tolerance=tolerance, max_iterations=max_iterations)
 
-    def _factor(self) -> torch.Tensor | complex:
-        scalar = self.source._scalar
-        if isinstance(scalar, torch.Tensor):
-            return _safe_reciprocal(scalar)
-        return 1 / scalar if scalar != 0 else 0
-
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor]:
-        factor = self._factor()
-        if factor == 0:
-            return cast(tuple[torch.Tensor], _apply(self.source, (x,), self.tolerance, self.max_iterations))
-        return (self.inverse(x)[0] * factor,)
+        factor = self._weights(x)
+        value = self.source._operator.adjoint(x) if factor == 0 else self.inverse(x)
+        return (value[0] * factor,)
 
     def adjoint(self, x: torch.Tensor) -> tuple[torch.Tensor]:
-        factor = self._factor()
-        if factor == 0:
-            return cast(tuple[torch.Tensor], _apply(self.source.H, (x,), self.tolerance, self.max_iterations))
-        conjugate = factor.conj() if isinstance(factor, torch.Tensor) else factor.conjugate()
-        return (self.inverse.adjoint(x)[0] * conjugate,)
+        factor = self._weights(x)
+        value = self.source._operator(x) if factor == 0 else self.inverse.adjoint(x)
+        return (value[0] * factor.conj(),)
 
 
 class _PartialIsometryPseudoInverse(LinearOperator):
