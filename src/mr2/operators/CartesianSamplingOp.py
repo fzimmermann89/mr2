@@ -276,7 +276,7 @@ class CartesianSamplingOp(LinearOperator):
         """Average repeated samples and zero unsampled encoding entries."""
         from mr2.operators.PseudoInverseOp import _GatherPseudoInverse
 
-        return _GatherPseudoInverse(self)
+        return _GatherPseudoInverse(self) if self._needs_indexing else self.H
 
     @property
     def gram(self) -> 'CartesianMaskingOp':

@@ -171,4 +171,4 @@ class FastFourierOp(LinearOperator):
         from mr2.operators.PseudoInverseOp import _PartialIsometryPseudoInverse
 
         pad = self._pad_op
-        return _PartialIsometryPseudoInverse(self, pad.dim, pad.original_shape, pad.padded_shape)
+        return _PartialIsometryPseudoInverse(self, pad.dim, pad.original_shape, pad.padded_shape) if pad.dim else self.H

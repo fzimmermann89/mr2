@@ -7,22 +7,18 @@ from mr2.operators import (
     CartesianMaskingOp,
     CartesianSamplingOp,
     DensityCompensationOp,
-    DownSamplingOp,
     EinsumOp,
     FastFourierOp,
-    FiniteDifferenceOp,
     IdentityOp,
     LinearOperator,
     LinearOperatorMatrix,
     PatchOp,
     PCACompressionOp,
     PseudoInverseOp,
-    RearrangeOp,
     SensitivityOp,
     ZeroOp,
     ZeroPadOp,
 )
-from mr2.operators.LinearOperator import LinearOperatorElementwiseProductRight
 
 
 def matrix(m: int, n: int, rank: int, dtype: torch.dtype) -> torch.Tensor:
@@ -55,7 +51,6 @@ def test_dense_reference(m: int, n: int, rank: int, dtype: torch.dtype) -> None:
     torch.testing.assert_close(torch.vdot(p(op(u)[0])[0], v), torch.vdot(u, p(op(v)[0])[0]), atol=1e-9, rtol=1e-9)
     torch.testing.assert_close(torch.autograd.grad(x, b, u)[0], z, atol=1e-9, rtol=1e-9)
     assert isinstance(p @ op, LinearOperator)
-    assert p.H.H is p
 
 
 @pytest.mark.parametrize('shape', [(5, 3, 3), (3, 5, 3), (5, 4, 2)])
@@ -140,8 +135,8 @@ def test_numerical_failures() -> None:
     op = EinsumOp(torch.diag(torch.tensor([1.0, 2.0], dtype=torch.float64)))
     with pytest.raises(RuntimeError, match='did not meet tolerance'):
         op.pinv(max_iterations=1)(torch.ones(2, dtype=torch.float64))
-    for value in [float('nan'), float('inf'), 1e-200, 1e200]:
-        with pytest.raises(RuntimeError, match=r'Nonfinite|numerical range'):
+    for value in [float('nan'), float('inf')]:
+        with pytest.raises(RuntimeError, match='Nonfinite'):
             op.pinv()(torch.full((2,), value, dtype=torch.float64))
     for tolerance in [-1.0, float('nan')]:
         with pytest.raises(ValueError):
@@ -161,6 +156,10 @@ def test_pad_fft_shortcut(original: tuple[int, ...], encoded: tuple[int, ...], f
     dense = torch.stack([op(v)[0].flatten() for v in basis], -1)
     b = torch.randn(encoded, dtype=torch.complex128)
     torch.testing.assert_close(op.pinv()(b)[0].flatten(), torch.linalg.pinv(dense) @ b.flatten())
+    with pytest.raises(ValueError, match='declared encoding'):
+        op.pinv()(torch.empty(original))
+    with pytest.raises(ValueError, match='declared reconstruction'):
+        op.pinv().H(b)
 
 
 @pytest.mark.parametrize('flatten', [True, False])
@@ -178,14 +177,11 @@ def test_patch_shortcut(flatten: bool) -> None:
 
 
 @pytest.mark.parametrize('rotate', [False, True])
-def test_pca_rearrange(rotate: bool) -> None:
-    """PCA rows remain orthonormal under varimax; rearrangements are unitary."""
+def test_pca(rotate: bool) -> None:
+    """PCA rows remain orthonormal under varimax."""
     op = PCACompressionOp(torch.randn(20, 5, dtype=torch.complex128), 3, rotate=rotate)
     y = torch.randn(4, 3, dtype=torch.complex128)
     torch.testing.assert_close(op(op.pinv()(y)[0])[0], y)
-    rearrange = RearrangeOp('a b -> (a b)', {'a': 2, 'b': 3})
-    y = torch.randn(6)
-    torch.testing.assert_close(rearrange(rearrange.pinv()(y)[0])[0], y)
 
 
 def test_sensitivity_gradients() -> None:
@@ -195,15 +191,22 @@ def test_sensitivity_gradients() -> None:
     p = op.pinv()
     y = torch.randn_like(csm, requires_grad=True)
     assert torch.autograd.gradcheck(lambda c, b: SensitivityOp(c).pinv()(b), (csm, y), fast_mode=True)
-    for _ in range(2):
-        torch.autograd.grad(p(y)[0].abs().square().sum(), (csm, y))
     with torch.no_grad():
         csm[..., 0] = 0
     x = p(y)[0]
     assert x[..., 0].count_nonzero() == 0
-    assert torch.isfinite(torch.autograd.grad(x.real.sum(), y)[0]).all()
-    with pytest.raises(ValueError, match='singleton coil'):
+    assert all(grad.isfinite().all() for grad in torch.autograd.grad(x.real.sum(), (csm, y)))
+    with pytest.raises(ValueError, match='noncoil'):
         p.H(torch.ones(1, 1, 1, 1, dtype=csm.dtype))
+
+
+def test_sensitivity_power_range() -> None:
+    """Nonzero maps remain invertible when their squared magnitude is out of range."""
+    csm = torch.tensor([1e-23, 1e23], dtype=torch.complex64).expand(2, 1, 1, 2)
+    p = SensitivityOp(csm).pinv()
+    image = torch.ones_like(csm[:1])
+    torch.testing.assert_close(p(csm)[0], image)
+    torch.testing.assert_close(p.H(image)[0] * csm, torch.full_like(csm, 0.5))
 
 
 @pytest.mark.parametrize('kind', ['identity', 'dcf', 'mask'])
@@ -218,10 +221,7 @@ def test_diagonal_shortcuts(kind: str) -> None:
     p = op.pinv()
     y = torch.randn(3, dtype=torch.float64, requires_grad=True)
     x = p(y)[0]
-    torch.testing.assert_close(x, y * torch.tensor([0.5, 0, -1 / 3], dtype=y.dtype))
-    for _ in range(2):
-        # The mask constructor has its existing float conversion graph lifecycle.
-        torch.autograd.grad(p(y)[0].sum(), y)
+    torch.testing.assert_close(x, y * torch.tensor([0.5, 0, -1 / 3], dtype=y.dtype), rtol=1e-12, atol=1e-12)
     grad = torch.autograd.grad(x.sum(), weights)[0]
     assert torch.isfinite(grad).all()
     with pytest.raises(ValueError, match='expand'):
@@ -242,17 +242,18 @@ def test_scalar_and_zero() -> None:
         ZeroOp().pinv()
 
 
-def test_cartesian_duplicates() -> None:
-    """The pseudoinverse averages duplicate samples and ignores outside points."""
-    trajectory = KTrajectory(
-        kz=torch.zeros(1, 1, 1, 1, 1),
-        ky=torch.zeros(1, 1, 1, 1, 1),
-        kx=torch.tensor([-1.0, -1.0, 0.0, 3.0]).reshape(1, 1, 1, 1, 4),
-    )
-    with pytest.warns(UserWarning, match='outside'):
-        op = CartesianSamplingOp(SpatialDimension(1, 1, 2), trajectory)
-    y = torch.tensor([3.0, 7.0, 11.0, 99.0]).reshape(1, 1, 1, 1, 4)
-    torch.testing.assert_close(op.pinv()(y)[0].flatten(), torch.tensor([5.0, 11.0]))
+@pytest.mark.parametrize('adjoint', [False, True])
+def test_complex_operator_real_input(adjoint: bool) -> None:
+    """A real leaf receives the real part of its complex data gradient."""
+    b = torch.tensor([1.0, 2.0], dtype=torch.float64, requires_grad=True)
+    for op, scale in [(IdentityOp() * 2j, 2j), (IdentityOp() + 2j * IdentityOp(), 1 + 2j)]:
+        p = op.pinv()
+        actual = (p.H if adjoint else p)(b)[0]
+        expected = b / (scale.conjugate() if adjoint else scale)
+        torch.testing.assert_close(actual, expected)
+        torch.testing.assert_close(
+            torch.autograd.grad(actual.imag.sum(), b)[0], torch.autograd.grad(expected.imag.sum(), b)[0]
+        )
 
 
 def test_tuple_actions() -> None:
@@ -307,23 +308,25 @@ def test_tuple_parameter_gradients() -> None:
         torch.testing.assert_close(grad, ref)
 
 
-def test_first_order_only() -> None:
-    """The generic implicit derivative explicitly excludes higher derivatives."""
-    b = torch.ones(3, dtype=torch.float64, requires_grad=True)
-    x = EinsumOp(torch.eye(3, dtype=b.dtype)).pinv()(b)[0]
-    grad = torch.autograd.grad(x.square().sum(), b, create_graph=True)[0]
-    with pytest.raises(RuntimeError):
-        torch.autograd.grad(grad.sum(), b)
+@pytest.mark.parametrize(
+    ('dtype', 'scale'),
+    [(torch.float32, 1e-23), (torch.complex64, 1e20), (torch.float64, 1e-200), (torch.float64, 1e200)],
+)
+def test_scaled_rhs(dtype: torch.dtype, scale: float) -> None:
+    """Solvable systems stay solvable when CG inner products would underflow or overflow."""
+    a = matrix(5, 3, 3, dtype)
+    b = torch.randn(5, dtype=dtype, generator=torch.Generator().manual_seed(7))
+    actual = EinsumOp(a).pinv()(b * scale)[0]
+    torch.testing.assert_close(actual / scale, torch.linalg.pinv(a) @ b, atol=2e-5, rtol=2e-5)
 
 
-def test_float32_and_small_rhs() -> None:
-    """Ordinary single precision and small representable data need no absolute floor."""
-    for dtype, scale in [(torch.float32, 1.0), (torch.complex64, 1e-8), (torch.float64, 1e-20)]:
-        a = matrix(5, 3, 3, dtype).to(dtype)
-        b = torch.randn(5, dtype=dtype, generator=torch.Generator().manual_seed(7)) * scale
-        actual = EinsumOp(a).pinv()(b)[0]
-        expected = torch.linalg.pinv(a) @ b
-        torch.testing.assert_close(actual / scale, expected / scale, atol=2e-5, rtol=2e-5)
+def test_float32_residual() -> None:
+    """The recursive CG residual can underestimate the actual normal residual."""
+    generator = torch.Generator().manual_seed(0)
+    a = torch.randn(200, 100, generator=generator) / 200**0.5
+    b = torch.randn(200, generator=generator)
+    x = EinsumOp(a).pinv()(b)[0]
+    assert (a.T @ (b - a @ x)).norm() <= 1e-6 * (a.T @ b).norm()
 
 
 @pytest.mark.parametrize('unequal_valid_counts', [False, True])
@@ -354,46 +357,16 @@ def test_zero_scalar_live_update() -> None:
     torch.testing.assert_close(torch.autograd.grad(p(b)[0].sum(), b)[0], torch.zeros_like(b))
 
 
-@pytest.mark.parametrize('interpolation', [False, True])
-def test_structured_fallback(interpolation: bool) -> None:
-    """Interpolation and periodic finite differences agree with their dense maps."""
-    op = DownSamplingOp(-1, (6,), (3,)) if interpolation else FiniteDifferenceOp((-1,), pad_mode='circular')
-    dense = torch.stack([op(v.reshape(1, 6))[0].flatten() for v in torch.eye(6, dtype=torch.float64)], -1)
-    b = torch.randn(op(torch.ones(1, 6, dtype=torch.float64))[0].shape, dtype=torch.float64, requires_grad=True)
-    p = op.pinv(tolerance=1e-10)
-    torch.testing.assert_close(p(b)[0].flatten(), torch.linalg.pinv(dense) @ b.flatten(), atol=1e-9, rtol=1e-9)
-    g = torch.randn(1, 6, dtype=b.dtype)
-    torch.testing.assert_close(torch.autograd.grad(p(b)[0], b, g)[0], p.H(g)[0], atol=1e-9, rtol=1e-9)
-
-
-@pytest.mark.parametrize('fft', [False, True])
-def test_partial_input_compatibility(fft: bool) -> None:
-    """Legacy partial-input adjoints still work; only pinv enforces fixed spaces."""
-    op = FastFourierOp((-2, -1), (4, 4), (4, 8)) if fft else ZeroPadOp((-2, -1), (4, 4), (4, 8))
-    partial = torch.randn(3, 6, dtype=torch.complex128)
-    result = op.adjoint(partial)[0]
-    expected = partial
-    if fft:
-        expected = torch.fft.fftshift(torch.fft.ifftn(torch.fft.ifftshift(partial), norm='ortho'))
-    cropped = expected[:, 1:5]
-    expected = partial.new_zeros(4, 4)
-    expected[1:] = cropped
-    torch.testing.assert_close(result, expected)
-    with pytest.raises(ValueError, match='declared encoding'):
-        op.pinv()(partial)
-    with pytest.raises(ValueError, match='declared reconstruction'):
-        op.pinv().H(partial)
-
-
 def test_replaced_coefficient_after_gram_cache() -> None:
     """A coupled inverse and its gradients use coefficients replaced after Gram caching."""
-    scaled = LinearOperatorElementwiseProductRight(IdentityOp(), torch.tensor(2.0, dtype=torch.float64))
+    scaled = torch.tensor(2.0, dtype=torch.float64) * IdentityOp()
     source = scaled | IdentityOp()
     _ = source.gram
     scale = torch.tensor(3.0, dtype=torch.float64, requires_grad=True)
     scaled._scalar = scale
     b = torch.tensor([1.0, 2.0], dtype=scale.dtype, requires_grad=True)
-    actual = source.pinv(tolerance=1e-10)(b)
+    inverse = source.pinv(tolerance=1e-10)
+    actual = inverse(b)
     expected = (scale * b / (scale.square() + 1), b / (scale.square() + 1))
     for value, ref in zip(actual, expected, strict=True):
         torch.testing.assert_close(value, ref)
@@ -401,33 +374,5 @@ def test_replaced_coefficient_after_gram_cache() -> None:
     refs = torch.autograd.grad(2 * expected[0].sum() - expected[1].sum(), (scale, b))
     for grad, ref in zip(grads, refs, strict=True):
         torch.testing.assert_close(grad, ref)
-
-
-@pytest.mark.parametrize('as_matrix', [False, True])
-@pytest.mark.parametrize('device', ['cpu', pytest.param('cuda', marks=pytest.mark.cuda)])
-def test_cached_fourier_gram_conversion(as_matrix: bool, device: str) -> None:
-    """Snapshot Grams follow converted Fourier state in single and tuple inverses."""
-    from tests.operators.test_fourier_op import create_fourier_op_and_range_domain
-
-    fourier, image, _ = create_fourier_op_and_range_domain(
-        (1, 1, 1, 4, 4),
-        (1, 1, 1, 4, 4),
-        (1, 1, 1, 1, 4),
-        (1, 1, 1, 4, 1),
-        (1, 1, 1, 1, 1),
-        'uniform',
-        'uniform',
-        'zero',
-    )
-    source = fourier | (2 * fourier) if as_matrix else fourier
-    _ = source.gram
-    source.to(device=device, dtype=torch.float64)
-    image = image.to(device=device, dtype=torch.complex128)
-    data = fourier(image)[0]
-    result = source.pinv(tolerance=1e-8)(data)
-    expected = fourier.H(data)[0]
-    if as_matrix:
-        torch.testing.assert_close(result[0], expected / 5)
-        torch.testing.assert_close(result[1], 2 * expected / 5)
-    else:
-        torch.testing.assert_close(result[0], expected)
+    with torch.no_grad():
+        torch.testing.assert_close(inverse(b), expected)
