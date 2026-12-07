@@ -113,11 +113,11 @@ Start here
 
       Code, tests and documentation conventions.
 
-   .. grid-item-card:: Questions
-      :link: faq
+   .. grid-item-card:: Build a reconstruction
+      :link: operators
       :link-type: doc
 
-      Frequently asked questions and known pitfalls.
+      Acquisition models, operator algebra, adjoints and solver selection.
 
 Overview
 --------

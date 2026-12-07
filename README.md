@@ -22,18 +22,24 @@ MRtwo (`mr2`) is a PyTorch-based Python package for MR image reconstruction and 
 
 Each entry in the [docs version](https://fzimmermann89.github.io/mr2/#overview) links to its documentation.
 
-## Example
+## Quickstart
 
 ```python
 import mr2
 
 trajectory = mr2.data.traj_calculators.KTrajectoryIsmrmrd()
-kdata = mr2.data.KData.from_file(filename, trajectory)
+kdata = mr2.data.KData.from_file('acquisition.h5', trajectory)
 recon = mr2.algorithms.reconstruction.DirectReconstruction(kdata)
-img = recon(kdata)
+img = recon(kdata)  # IData: complex image tensor and image header
 ```
 
-More notebooks are on the [examples page](https://fzimmermann89.github.io/mr2/examples.html).
+The [first reconstruction guide](https://fzimmermann89.github.io/mr2/user_guide.html)
+includes the download and plotting steps. Continue with
+[data containers](https://fzimmermann89.github.io/mr2/data.html),
+[operators](https://fzimmermann89.github.io/mr2/operators.html), or the
+[grouped examples](https://fzimmermann89.github.io/mr2/examples.html).
+The website follows `main`; APIs added since the latest PyPI release need a
+[development install](https://fzimmermann89.github.io/mr2/user_guide.html#installation).
 
 ## Installation
 
