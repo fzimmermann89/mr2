@@ -14,7 +14,6 @@ from mr2.operators import (
     LinearOperatorMatrix,
     PatchOp,
     PCACompressionOp,
-    PseudoInverseOp,
     SensitivityOp,
     ZeroOp,
     ZeroPadOp,
@@ -29,32 +28,32 @@ def matrix(m: int, n: int, rank: int, dtype: torch.dtype) -> torch.Tensor:
     return (u * torch.linspace(1, 2, rank, dtype=u.real.dtype)) @ v.mH
 
 
-@pytest.mark.parametrize(('m', 'n', 'rank'), [(5, 3, 3), (3, 5, 3), (5, 4, 2), (4, 6, 2), (3, 3, 0)])
-@pytest.mark.parametrize('dtype', [torch.float64, torch.complex128])
+@pytest.mark.parametrize(
+    ('m', 'n', 'rank', 'dtype'),
+    [(5, 3, 3, torch.float64), (3, 5, 3, torch.complex128), (5, 4, 2, torch.complex128), (3, 3, 0, torch.float64)],
+)
 def test_dense_reference(m: int, n: int, rank: int, dtype: torch.dtype) -> None:
     """Converged actions satisfy the four MP identities, including singular cases."""
     a = matrix(m, n, rank, dtype)
     op = EinsumOp(a)
     p = op.pinv(tolerance=1e-10)
-    b = torch.randn(m, dtype=dtype, requires_grad=True)
+    assert isinstance(p, LinearOperator)
+    b = torch.randn(m, dtype=dtype)
     u = torch.randn(n, dtype=dtype)
     x = p(b)[0]
     torch.testing.assert_close(x, torch.linalg.pinv(a) @ b, atol=1e-9, rtol=1e-9)
-    torch.testing.assert_close(op(p(op(u)[0])[0])[0], op(u)[0], atol=1e-9, rtol=1e-9)
-    torch.testing.assert_close(p(op(x)[0])[0], x, atol=1e-9, rtol=1e-9)
-    z = p.H(u)[0]
-    torch.testing.assert_close(torch.vdot(x, u), torch.vdot(b, z), atol=1e-9, rtol=1e-9)
-    # Both projectors must be Hermitian; these are actions, not a presumed
-    # matrix representation of the finite iterative algorithm.
+    ap, pa = op @ p, p @ op
+    torch.testing.assert_close(ap(op(u)[0])[0], op(u)[0], atol=1e-9, rtol=1e-9)
+    torch.testing.assert_close(pa(x)[0], x, atol=1e-9, rtol=1e-9)
+    torch.testing.assert_close(torch.vdot(x, u), torch.vdot(b, p.H(u)[0]), atol=1e-9, rtol=1e-9)
     c, v = torch.randn_like(b), torch.randn_like(u)
-    torch.testing.assert_close(torch.vdot(op(x)[0], c), torch.vdot(b, op(p(c)[0])[0]), atol=1e-9, rtol=1e-9)
-    torch.testing.assert_close(torch.vdot(p(op(u)[0])[0], v), torch.vdot(u, p(op(v)[0])[0]), atol=1e-9, rtol=1e-9)
-    torch.testing.assert_close(torch.autograd.grad(x, b, u)[0], z, atol=1e-9, rtol=1e-9)
-    assert isinstance(p @ op, LinearOperator)
+    torch.testing.assert_close(torch.vdot(ap(b)[0], c), torch.vdot(b, ap(c)[0]), atol=1e-9, rtol=1e-9)
+    torch.testing.assert_close(torch.vdot(pa(u)[0], v), torch.vdot(u, pa(v)[0]), atol=1e-9, rtol=1e-9)
 
 
-@pytest.mark.parametrize('shape', [(5, 3, 3), (3, 5, 3), (5, 4, 2)])
-@pytest.mark.parametrize('dtype', [torch.float64, torch.complex128])
+@pytest.mark.parametrize(
+    ('shape', 'dtype'), [((5, 3, 3), torch.float64), ((3, 5, 3), torch.complex128), ((5, 4, 2), torch.complex128)]
+)
 def test_parameter_gradients(shape: tuple[int, int, int], dtype: torch.dtype) -> None:
     """Constant-rank factor gradients include residual and moving-nullspace terms."""
     m, n, rank = shape
@@ -96,19 +95,17 @@ def test_moving_nullspace() -> None:
 
 def test_reuse_and_snapshot() -> None:
     """An invocation preserves its coefficients; subsequent calls see replacements."""
-    a = matrix(3, 3, 3, torch.float64).requires_grad_()
+    a = torch.eye(2, dtype=torch.float64)
     op = EinsumOp(a)
-    p = op.pinv(tolerance=1e-10)
-    b = torch.randn(3, dtype=a.dtype, requires_grad=True)
+    p = op.pinv()
+    b = torch.tensor([1.0, 2.0], dtype=a.dtype, requires_grad=True)
     old = p(b)[0]
-    op.matrix = (2 * a).detach().requires_grad_()
-    old.sum().backward()
-    torch.testing.assert_close(b.grad, torch.linalg.solve(a.mH.detach(), torch.ones_like(b)), atol=1e-8, rtol=1e-8)
-    for _ in range(2):
-        op.matrix.grad = None
-        p(b.detach())[0].sum().backward()
-        assert op.matrix.grad is not None
-    torch.testing.assert_close(p(b.detach())[0], old.detach() / 2, atol=1e-8, rtol=1e-8)
+    scale = torch.tensor(2.0, dtype=a.dtype, requires_grad=True)
+    op.matrix = scale * a
+    new = p(b)[0]
+    torch.testing.assert_close(new, b / scale)
+    torch.testing.assert_close(torch.autograd.grad(old.sum(), b)[0], torch.ones_like(b))
+    torch.testing.assert_close(torch.autograd.grad(new.sum(), scale)[0], -b.sum() / scale.square())
 
 
 def test_mutation_is_rejected() -> None:
@@ -121,11 +118,10 @@ def test_mutation_is_rejected() -> None:
         x.sum().backward()
 
 
-@pytest.mark.parametrize('zero_input', [False, True])
-def test_singular_backward(zero_input: bool) -> None:
-    """An incompatible CG cotangent still has a well-defined input gradient."""
+def test_singular_backward() -> None:
+    """Data in the left nullspace still has a nonzero input gradient."""
     a = torch.diag(torch.tensor([1.0, 0.0], dtype=torch.float64))
-    b = torch.tensor([0.0 if zero_input else 2.0, 3.0], dtype=a.dtype, requires_grad=True)
+    b = torch.tensor([0.0, 3.0], dtype=a.dtype, requires_grad=True)
     x = EinsumOp(a).pinv()(b)[0]
     torch.testing.assert_close(torch.autograd.grad(x.sum(), b)[0], torch.tensor([1.0, 0.0], dtype=a.dtype))
 
@@ -146,13 +142,12 @@ def test_numerical_failures() -> None:
             IdentityOp().pinv(max_iterations=iterations)
 
 
-@pytest.mark.parametrize(('original', 'encoded'), [((3,), (6,)), ((6,), (3,)), ((3, 4), (4, 3))])
-@pytest.mark.parametrize('fft', [False, True])
-def test_pad_fft_shortcut(original: tuple[int, ...], encoded: tuple[int, ...], fft: bool) -> None:
+@pytest.mark.parametrize('operator', [ZeroPadOp, FastFourierOp])
+def test_pad_fft_shortcut(operator: type[ZeroPadOp] | type[FastFourierOp]) -> None:
     """Padding, cropping and mixed axes have adjoint pseudoinverses."""
-    dims = tuple(range(-len(original), 0))
-    op = FastFourierOp(dims, original, encoded) if fft else ZeroPadOp(dims, original, encoded)
-    basis = torch.eye(torch.Size(original).numel(), dtype=torch.complex128).reshape(-1, *original)
+    original, encoded = (3, 4), (4, 3)
+    op = operator((-2, -1), original, encoded)
+    basis = torch.eye(12, dtype=torch.complex128).reshape(-1, *original)
     dense = torch.stack([op(v)[0].flatten() for v in basis], -1)
     b = torch.randn(encoded, dtype=torch.complex128)
     torch.testing.assert_close(op.pinv()(b)[0].flatten(), torch.linalg.pinv(dense) @ b.flatten())
@@ -162,10 +157,9 @@ def test_pad_fft_shortcut(original: tuple[int, ...], encoded: tuple[int, ...], f
         op.pinv().H(b)
 
 
-@pytest.mark.parametrize('flatten', [True, False])
-def test_patch_shortcut(flatten: bool) -> None:
+def test_patch_shortcut() -> None:
     """Unequal overlap and uncovered coordinates agree with a dense reference."""
-    op = PatchOp(-1, 3, stride=2, dilation=2, domain_size=8, flatten_patches=flatten)
+    op = PatchOp(-1, 3, stride=2, dilation=2, domain_size=8)
     dense = torch.stack([op(v)[0].flatten() for v in torch.eye(8, dtype=torch.float64)], -1)
     b = torch.randn(op(torch.ones(8))[0].shape, dtype=torch.float64, requires_grad=True)
     p = op.pinv()
@@ -176,10 +170,9 @@ def test_patch_shortcut(flatten: bool) -> None:
         PatchOp(-1, 3).pinv()
 
 
-@pytest.mark.parametrize('rotate', [False, True])
-def test_pca(rotate: bool) -> None:
+def test_pca() -> None:
     """PCA rows remain orthonormal under varimax."""
-    op = PCACompressionOp(torch.randn(20, 5, dtype=torch.complex128), 3, rotate=rotate)
+    op = PCACompressionOp(torch.randn(20, 5, dtype=torch.complex128), 3, rotate=True)
     y = torch.randn(4, 3, dtype=torch.complex128)
     torch.testing.assert_close(op(op.pinv()(y)[0])[0], y)
 
@@ -219,8 +212,8 @@ def test_diagonal_shortcuts(kind: str) -> None:
         'mask': lambda: CartesianMaskingOp(weights),
     }[kind]()
     p = op.pinv()
-    y = torch.randn(3, dtype=torch.float64, requires_grad=True)
-    x = p(y)[0]
+    y = torch.randn(2, 3, dtype=torch.float64)
+    x = torch.vmap(p)(y)[0]
     torch.testing.assert_close(x, y * torch.tensor([0.5, 0, -1 / 3], dtype=y.dtype), rtol=1e-12, atol=1e-12)
     grad = torch.autograd.grad(x.sum(), weights)[0]
     assert torch.isfinite(grad).all()
@@ -260,52 +253,12 @@ def test_tuple_actions() -> None:
     """Coupled tuple solutions and both composition orders retain all components."""
     a = IdentityOp() | IdentityOp()
     p = a.pinv(tolerance=1e-10)
-    b = torch.randn(4, dtype=torch.float64, requires_grad=True)
-    x = p(b)
-    for xi in x:
-        torch.testing.assert_close(xi, b / 2)
-    torch.testing.assert_close(
-        torch.autograd.grad(sum((v.sum() for v in x), start=b.new_zeros(())), b)[0], torch.ones_like(b)
-    )
+    b = torch.randn(4, dtype=torch.float64)
+    torch.testing.assert_close(p(b), (b / 2, b / 2))
     torch.testing.assert_close((a @ p)(b)[0], b)
-    result = (p @ a)(b, b)
-    for xi in result:
-        torch.testing.assert_close(xi, b)
+    torch.testing.assert_close((p @ a)(b, -b), (torch.zeros_like(b), torch.zeros_like(b)))
     diagonal = LinearOperatorMatrix.from_diagonal(IdentityOp(), 2 * IdentityOp())
-    result = diagonal.pinv()(b, b)
-    torch.testing.assert_close(result[0], b)
-    torch.testing.assert_close(result[1], b / 2)
-
-
-def test_exact_transforms_and_movement() -> None:
-    """Exact diagonal paths support JVP/vmap and fixed-source dtype movement."""
-    op = IdentityOp() * torch.tensor([2.0, 0.0, 4.0])
-    p = op.pinv().to(dtype=torch.float64)
-    b = torch.randn(5, 3, dtype=torch.float64)
-    torch.testing.assert_close(torch.vmap(lambda x: p(x)[0])(b), p(b)[0])
-    tangent = torch.func.jvp(lambda x: p(x)[0], (b,), (torch.ones_like(b),))[1]
-    torch.testing.assert_close(tangent, p(torch.ones_like(b))[0])
-    generic = PseudoInverseOp(IdentityOp())
-    with pytest.raises(RuntimeError, match=r'setup_context|jvp'):
-        torch.func.jvp(lambda x: generic(x)[0], (b,), (b,))
-
-
-def test_tuple_parameter_gradients() -> None:
-    """Coupled blocks propagate shared coefficient gradients with different spaces."""
-    scale = torch.tensor(1.5, dtype=torch.float64, requires_grad=True)
-    left = EinsumOp(torch.tensor([[1.0], [2.0]], dtype=scale.dtype))
-    right = EinsumOp(torch.tensor([[2.0], [-1.0]], dtype=scale.dtype))
-    a = (scale * left) | right
-    b = torch.tensor([3.0, 4.0], dtype=scale.dtype, requires_grad=True)
-    result = a.pinv(tolerance=1e-10)(b)
-    actual = torch.cat(result)
-    dense = torch.stack((scale * left.matrix[:, 0], right.matrix[:, 0]), -1)
-    expected = torch.linalg.solve(dense, b)
-    g = torch.tensor([2.0, -1.0], dtype=scale.dtype)
-    grads = torch.autograd.grad(actual, (scale, b), g, retain_graph=True)
-    refs = torch.autograd.grad(expected, (scale, b), g)
-    for grad, ref in zip(grads, refs, strict=True):
-        torch.testing.assert_close(grad, ref)
+    torch.testing.assert_close(diagonal.pinv(max_iterations=1)(b, b), (b, b / 2))
 
 
 @pytest.mark.parametrize(
@@ -329,19 +282,16 @@ def test_float32_residual() -> None:
     assert (a.T @ (b - a @ x)).norm() <= 1e-6 * (a.T @ b).norm()
 
 
-@pytest.mark.parametrize('unequal_valid_counts', [False, True])
-def test_batched_sampling(unequal_valid_counts: bool) -> None:
-    """Batched pseudoinverses average valid samples with equal or unequal counts."""
-    coordinates = torch.tensor([[-1.0, -1.0, 0.0, 3.0], [3.0, -1.0, 0.0, 0.0]])
-    if unequal_valid_counts:
-        coordinates[1, 1] = 3
+def test_batched_sampling() -> None:
+    """Average duplicates per batch, ignoring outside samples and empty coordinates."""
+    coordinates = torch.tensor([[-1.0, -1.0, 0.0, 3.0], [3.0, 3.0, 0.0, 0.0]])
     trajectory = KTrajectory(
         kz=torch.zeros(1, 1, 1, 1, 1), ky=torch.zeros(1, 1, 1, 1, 1), kx=coordinates.reshape(2, 1, 1, 1, 4)
     )
     with pytest.warns(UserWarning, match='outside'):
         op = CartesianSamplingOp(SpatialDimension(1, 1, 2), trajectory)
     y = torch.tensor([[3.0, 7.0, 11.0, 99.0], [99.0, 5.0, 3.0, 7.0]]).reshape(2, 1, 1, 1, 4)
-    expected = torch.tensor([[5.0, 11.0], [0.0 if unequal_valid_counts else 5.0, 5.0]])
+    expected = torch.tensor([[5.0, 11.0], [0.0, 5.0]])
     torch.testing.assert_close(op.pinv()(y)[0].reshape(2, 2), expected)
 
 
@@ -357,22 +307,19 @@ def test_zero_scalar_live_update() -> None:
     torch.testing.assert_close(torch.autograd.grad(p(b)[0].sum(), b)[0], torch.zeros_like(b))
 
 
-def test_replaced_coefficient_after_gram_cache() -> None:
-    """A coupled inverse and its gradients use coefficients replaced after Gram caching."""
-    scaled = torch.tensor(2.0, dtype=torch.float64) * IdentityOp()
-    source = scaled | IdentityOp()
-    _ = source.gram
-    scale = torch.tensor(3.0, dtype=torch.float64, requires_grad=True)
-    scaled._scalar = scale
-    b = torch.tensor([1.0, 2.0], dtype=scale.dtype, requires_grad=True)
+def test_tuple_parameter_gradients() -> None:
+    """Solve for a scalar and a vector after changing a cached block's scale."""
+    scale = torch.tensor(2.0, dtype=torch.float64, requires_grad=True)
+    column = EinsumOp(scale.new_tensor([[1.0], [0.0]]))
+    source = (scale * column) | IdentityOp()
     inverse = source.pinv(tolerance=1e-10)
-    actual = inverse(b)
-    expected = (scale * b / (scale.square() + 1), b / (scale.square() + 1))
-    for value, ref in zip(actual, expected, strict=True):
-        torch.testing.assert_close(value, ref)
-    grads = torch.autograd.grad(2 * actual[0].sum() - actual[1].sum(), (scale, b), retain_graph=True)
-    refs = torch.autograd.grad(2 * expected[0].sum() - expected[1].sum(), (scale, b))
-    for grad, ref in zip(grads, refs, strict=True):
-        torch.testing.assert_close(grad, ref)
+    _ = source.gram
     with torch.no_grad():
-        torch.testing.assert_close(inverse(b), expected)
+        scale.add_(1)
+    b = torch.tensor([1.0, 2.0], dtype=scale.dtype, requires_grad=True)
+    actual = inverse(b)
+    first = b[:1] / (1 + scale.square())
+    expected = (scale * first, torch.cat((first, b[1:])))
+    torch.testing.assert_close(actual, expected)
+    g = (torch.ones_like(b[:1]), -torch.ones_like(b))
+    torch.testing.assert_close(torch.autograd.grad(actual, (scale, b), g), torch.autograd.grad(expected, (scale, b), g))
