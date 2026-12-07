@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="200" height="50" role="img" aria-label="MR squared logo">
+  <style>
+    .logo-text { fill: #111111; }
+    @media (prefers-color-scheme: dark) {
+      .logo-text { fill: #FFFFFF; }
+    }
+  </style>
+  <rect width="1200" height="300" fill="transparent"/>
+  <text class="logo-text" x="50%" y="56%" text-anchor="middle" dominant-baseline="middle"
+        font-family="DejaVu Sans, Arial Unicode MS, Arial, sans-serif"
+        font-size="220" font-weight="700" letter-spacing="2">MR²</text>
+</svg>
