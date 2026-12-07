@@ -574,7 +574,7 @@ body {
 @media (min-width: 82em) {
     .content {
         width: 100%;
-        max-width: 62em;
+        max-width: 72em;
         min-width: 0;
         padding: 0 2em;
         box-sizing: border-box;
@@ -585,7 +585,7 @@ body {
     }
 
     .sidebar-drawer {
-        width: calc(50% - 31em);
+        width: calc(50% - 36em);
     }
 }
 
