@@ -95,6 +95,12 @@ Start here
 
       Tensor axes, units and selection rules for data containers.
 
+   .. grid-item-card:: Build a reconstruction
+      :link: operators
+      :link-type: doc
+
+      Acquisition models, operator algebra, adjoints and solver selection.
+
    .. grid-item-card:: Learn by application
       :link: examples
       :link-type: doc
@@ -112,12 +118,6 @@ Start here
       :link-type: doc
 
       Code, tests and documentation conventions.
-
-   .. grid-item-card:: Questions
-      :link: faq
-      :link-type: doc
-
-      Frequently asked questions and known pitfalls.
 
 Overview
 --------
@@ -183,6 +183,7 @@ Resources
 
    user_guide
    data
+   operators
    examples
    contributor_guide
    api
