@@ -131,6 +131,34 @@ For reconstruction with BART, use ``to_bart`` to export k-space, images, coil se
 weights as ``.hdr``/``.cfl`` pairs or ``.ra`` files, and ``from_file`` to import images, maps or weights without installing BART
 (image and map imports require a reference ``header``).
 
+Pseudoinverse operators
+-----------------------
+``P = A.pinv(tolerance=1e-6, max_iterations=100)`` creates a reusable
+``LinearOperator`` approximating the Moore--Penrose pseudoinverse of ``A``.
+Apply it like any other operator::
+
+    P = A.pinv()
+    image, = P(data)
+    another_image, = P(other_data)
+    fitted_data, = (A @ P)(data)
+
+Identity, rearrangement, padding/cropping, orthonormal FFT and PCA use their
+adjoints. Patch and Cartesian sampling inversion averages repeated observations.
+Sensitivity maps use coil-power normalization. Diagonal weights are inverted
+where nonzero. These formulas map uncovered coordinates to zero.
+
+Other operators use zero-start CG on the normal equations. Each application
+checks the relative normal residual and raises if it exceeds ``tolerance``.
+Finite iterations approximate the pseudoinverse and its adjoint. The residual
+tolerance does not set a numerical rank or bound the reconstruction error.
+Block diagonal operator matrices invert their blocks independently. Other
+operator matrices solve for all tuple components together.
+
+The numerical operator supports first-order gradients of the data and operator
+coefficients at locally constant rank. It requires a true adjoint on fixed
+tensor spaces. See `~mr2.operators.PseudoInverseOp` for the coefficient and
+autograd requirements.
+
 Low-field raw datasets
 ----------------------
 ``mr2.phantoms.IsmrmrdDataset`` loads local HDF5 ISMRMRD collections using

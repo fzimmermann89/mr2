@@ -2,7 +2,8 @@
 
 import torch
 
-from mr2.operators.LinearOperator import LinearOperator
+from mr2.operators.IdentityOp import IdentityOp
+from mr2.operators.LinearOperator import LinearOperator, LinearOperatorElementwiseProductRight
 from mr2.utils.typing import HasTensorData
 
 
@@ -93,3 +94,9 @@ class ZeroOp(LinearOperator):
     def H(self) -> LinearOperator:  # noqa: N802
         """Adjoint of the Zero Operator."""
         return self
+
+    def _pinv(self, *, tolerance: float, max_iterations: int) -> LinearOperator:  # noqa: ARG002
+        """Return zero on the input space, preserving its zero derivative."""
+        if not self.keep_shape:
+            raise ValueError('Cannot pseudoinvert a shape-free ZeroOp; use keep_shape=True.')
+        return LinearOperatorElementwiseProductRight(IdentityOp(), 0)
