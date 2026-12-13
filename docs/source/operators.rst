@@ -69,6 +69,38 @@ Check tensor shapes within each block. Some operators act on selected
 spatial axes; others add leading parameter or time axes. Even if tensors
 broadcast, their axes and physical units must agree with the model.
 
+Pseudoinverse operators
+-----------------------
+Use ``A.pinv()`` to create a reusable operator that approximates the
+Moore--Penrose pseudoinverse of ``A``. With the model above, the pseudoinverse
+undoes the scaling and the adjoint multiplies by two again.
+
+.. code-block:: python
+
+    inverse_op = model_op.pinv(tolerance=1e-6, max_iterations=100)
+    (recovered,) = inverse_op(y)
+    (fitted,) = (model_op @ inverse_op)(y)
+    torch.testing.assert_close(recovered, x)
+    torch.testing.assert_close(fitted, y)
+
+Identity, rearrangement, padding/cropping, orthonormal FFT and PCA use their
+adjoints. The pseudoinverses of patch extraction and Cartesian sampling
+average repeated observations.
+Sensitivity maps use coil-power normalization. Diagonal weights are inverted
+where nonzero. These formulas map uncovered coordinates to zero.
+
+Other operators use zero-start CG on the normal equations. Each application
+checks the relative normal residual and raises if it exceeds ``tolerance``.
+Finite iterations approximate the pseudoinverse and its adjoint. The residual
+tolerance does not set a numerical rank or bound the reconstruction error.
+Block diagonal operator matrices invert their blocks independently. Other
+operator matrices solve for all tuple components together.
+
+The numerical operator supports first-order gradients of the data and operator
+coefficients at locally constant rank. It requires a true adjoint on fixed
+tensor spaces. See `~mr2.operators.PseudoInverseOp` for the coefficient and
+autograd requirements.
+
 Losses, proximal maps and solvers
 ---------------------------------
 A functional maps tensors to a scalar objective. For example,
