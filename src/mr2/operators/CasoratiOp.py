@@ -7,6 +7,7 @@ import torch
 
 from mr2.operators.IdentityOp import IdentityOp
 from mr2.operators.LinearOperator import LinearOperator
+from mr2.utils import reshape_broadcasted
 
 
 class CasoratiOp(LinearOperator):
@@ -45,7 +46,7 @@ class CasoratiOp(LinearOperator):
         batch_ndim = x.ndim - len(self._source)
         if x.shape[batch_ndim:-1] != self.domain_size:
             raise ValueError('Input shape along joint_dims must match domain_size')
-        return (x.reshape(*x.shape[:batch_ndim], prod(self.domain_size), x.shape[-1]),)
+        return (reshape_broadcasted(x, *x.shape[:batch_ndim], prod(self.domain_size), x.shape[-1]),)
 
     def adjoint(self, x: torch.Tensor) -> tuple[torch.Tensor]:
         """Split the rows and restore the original dimension order."""

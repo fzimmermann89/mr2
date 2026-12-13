@@ -7,6 +7,7 @@ from mr2.algorithms.reconstruction import LowRankReconstruction
 from mr2.data import KData, KHeader, SpatialDimension
 from mr2.data.traj_calculators import KTrajectoryCartesian
 from mr2.operators import FastFourierOp, IdentityOp, SensitivityOp
+from mr2.utils import RandomGenerator
 
 
 def _kdata(data: torch.Tensor) -> KData:
@@ -20,7 +21,7 @@ def _kdata(data: torch.Tensor) -> KData:
 @pytest.mark.parametrize('device', ['cpu', pytest.param('cuda', marks=pytest.mark.cuda)])
 def test_volume_thresholding(patch_size: tuple[int, ...] | None, device: str) -> None:
     """Full Fourier sampling gives singular-value shrinkage per slice group and coil."""
-    image = torch.randn(3, 2, 2, 2, 3, 5, dtype=torch.complex128, device=device)
+    image = RandomGenerator(seed=0).randn_tensor((3, 2, 2, 2, 3, 5), dtype=torch.complex128, device=device)
     fourier = FastFourierOp()
     data = _kdata(fourier(image)[0])
     reconstruction = LowRankReconstruction(
@@ -36,7 +37,7 @@ def test_volume_thresholding(patch_size: tuple[int, ...] | None, device: str) ->
 @pytest.mark.parametrize('ndim', [2, 3])
 def test_overlapping_patches(ndim: int) -> None:
     """Construct data whose exact minimizer is known from the patch penalty gradient."""
-    image = torch.randn(2, 3, 1, 3, 5, 6, dtype=torch.complex64, requires_grad=True)
+    image = RandomGenerator(seed=0).randn_tensor((2, 3, 1, 3, 5, 6), dtype=torch.complex64).requires_grad_()
     # Centering the 5x6 image on a 5x7 grid adds one zero column on the right.
     padded = torch.nn.functional.pad(image, (0, 1))
     patches = padded
@@ -60,7 +61,7 @@ def test_overlapping_patches(ndim: int) -> None:
 
 def test_coil_combination() -> None:
     """With zero penalty the automatically configured acquisition recovers the coil-combined series."""
-    image = torch.randn(3, 1, 1, 6, 8, dtype=torch.complex64)
+    image = RandomGenerator(seed=0).randn_tensor((3, 1, 1, 6, 8), dtype=torch.complex64)
     csm = SensitivityOp(torch.tensor([0.6, 0.8j]).reshape(2, 1, 1, 1))
     data = _kdata((FastFourierOp() @ csm)(image)[0])
     reconstruction = LowRankReconstruction(data, csm=csm, series_dim=0, regularization_weight=0, max_iterations=40)
@@ -69,7 +70,7 @@ def test_coil_combination() -> None:
 
 def test_callback() -> None:
     """The callback can inspect the scalar objective and stop on the first update."""
-    data = _kdata(torch.randn(3, 1, 1, 4, 4, dtype=torch.complex64))
+    data = _kdata(RandomGenerator(seed=0).randn_tensor((3, 1, 1, 4, 4), dtype=torch.complex64))
     statuses: list[PDHGStatus] = []
 
     def stop(status: PDHGStatus) -> bool:
