@@ -1,10 +1,15 @@
 # %% [markdown]
 # # MoDL-style reconstruction with a small CNN
 #
-# We train a small unrolled network with a convolutional neural network (CNN)
-# and conjugate-gradient data consistency on simulated BrainWeb images.
-# We train for 400 updates on CPU using a 4 MB download.
-# Install ``mrtwo[notebooks]`` to run the notebook.
+# MoDL [[Aggarwal et al. 2019](https://doi.org/10.1109/TMI.2018.2865356)]
+# reconstructs undersampled data by alternating a learned denoiser with a
+# data-consistency step and training both end to end. The network only has to
+# remove artifacts, while the acquisition model keeps the image consistent with
+# the measured k-space data.
+#
+# We train a small version with a convolutional neural network (CNN) and
+# conjugate-gradient data consistency on simulated BrainWeb images.
+# Training takes 400 updates on CPU and needs a 4 MB download.
 
 # %%
 import gzip
@@ -19,7 +24,6 @@ from torch.nn import functional
 
 torch.manual_seed(7)
 torch.set_num_threads(2)  # Avoid thread overhead for these tiny convolutions.
-device = torch.device('cpu')
 
 # %% [markdown]
 # ## Create images and simulate undersampled k-space data
@@ -61,11 +65,11 @@ magnitude /= magnitude.amax(dim=(-2, -1), keepdim=True)
 y, x = torch.meshgrid(torch.linspace(-1, 1, size), torch.linspace(-1, 1, size), indexing='ij')
 phase_slopes = 0.6 * torch.rand(10, 2, 1, 1)
 phase = phase_slopes[:, :1] * x + phase_slopes[:, 1:] * y
-truth = (magnitude * torch.exp(1j * phase)).unsqueeze(-3).to(device)
+truth = (magnitude * torch.exp(1j * phase)).unsqueeze(-3)
 train_truth, test_truth = truth[:8], truth[8:]
 
 # %%
-mask = torch.zeros(1, 1, 1, size, 1, device=device)
+mask = torch.zeros(1, 1, 1, size, 1)
 mask[..., ::4, :] = 1
 mask[..., size // 2 - 2 : size // 2 + 2, :] = 1
 acquisition = mask * mr2.operators.FastFourierOp(dim=(-2, -1))
@@ -84,10 +88,18 @@ print(f'Sampled phase-encoding lines: {int(mask.sum())}/{size}')
 #
 # $$(A^H A + \lambda I)x_{k+1} = A^H b + \lambda z_k.$$
 #
-# `~mr2.nn.data_consistency.ConjugateGradientDC` solves the second equation
-# and computes gradients by implicit differentiation. Its trainable parameter
-# ``log_weight`` gives $\lambda=\exp(\mathrm{log\_weight})>0$.
-# Larger weights pull the reconstruction toward the denoised image.
+# The second equation gives the minimizer of
+# $\|Ax-b\|_2^2+\lambda\|x-z_k\|_2^2$. For our masked orthonormal Fourier
+# transform it acts on each k-space sample separately. Measured samples become
+# $(b+\lambda Fz_k)/(1+\lambda)$, a blend of the measurement and the denoised
+# prediction. Unmeasured samples are taken from the denoiser. A small $\lambda$
+# trusts the measurements, a large $\lambda$ follows the denoised image.
+#
+# `~mr2.nn.data_consistency.ConjugateGradientDC` solves this equation for any
+# linear acquisition operator and computes gradients by implicit
+# differentiation, without storing the conjugate-gradient iterations. Its
+# trainable parameter ``log_weight`` gives
+# $\lambda=\exp(\mathrm{log\_weight})>0$.
 #
 # We use a residual denoiser $D_\theta(x)=x+N_\theta(x)$ with a
 # `~mr2.nn.nets.BasicCNN`. Removing the singleton z axis gives complex images
@@ -123,7 +135,7 @@ class TinyMoDL(nn.Module):
         return image
 
 
-model = TinyMoDL().to(device)
+model = TinyMoDL()
 
 # %% [markdown]
 # ## Train the reconstruction network
@@ -144,6 +156,9 @@ for _ in range(400):
 
 with torch.no_grad():
     reconstruction = model(test_data, acquisition)
+mae_adjoint, mae_unrolled = ((image.abs() - test_truth.abs()).abs().mean() for image in (adjoint, reconstruction))
+print(f'Learned regularization weight: {model.dc.log_weight.exp().item():.2f}')
+print(f'Held-out magnitude MAE: adjoint {mae_adjoint:.3f}, unrolled {mae_unrolled:.3f}')
 
 # %% [markdown]
 # ## Compare with the adjoint reconstruction
@@ -160,10 +175,10 @@ for axis, image, title in zip(
     ['Reference magnitude', 'Adjoint magnitude', 'Unrolled magnitude'],
     strict=True,
 ):
-    axis.imshow(image[0, 0, 0].abs().cpu().numpy(), cmap='gray', vmin=0, vmax=1)
+    axis.imshow(image[0, 0, 0].abs().numpy(), cmap='gray', vmin=0, vmax=1)
     axis.set_title(title)
     axis.axis('off')
-errors = [(image.abs() - test_truth.abs()).abs()[0, 0, 0].cpu() for image in (adjoint, reconstruction)]
+errors = [(image.abs() - test_truth.abs()).abs()[0, 0, 0] for image in (adjoint, reconstruction)]
 error_max = max(error.max().item() for error in errors)
 axes[1, 0].axis('off')
 for axis, error in zip(axes[1, 1:], errors, strict=True):
@@ -172,3 +187,11 @@ for axis, error in zip(axes[1, 1:], errors, strict=True):
     axis.axis('off')
 fig.colorbar(plot, ax=list(axes[1]), shrink=0.9, label='Absolute magnitude error')
 plt.show()
+
+# %% [markdown]
+# ### Next steps
+# Change the number of unrolled iterations or give each iteration its own CNN.
+# You can also add noise to the simulated data and see how the learned
+# regularization weight changes. The same regularized least-squares problem
+# with a fixed reference image instead of a CNN is solved in
+# <project:iterative_sense_reconstruction_with_regularization.ipynb>.
