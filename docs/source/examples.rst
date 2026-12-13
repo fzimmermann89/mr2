@@ -36,6 +36,8 @@ The motion and B0 examples add corrections to the acquisition model; read
 :doc:`operators` before adapting them. Most examples here download raw
 acquisitions and run iterative solvers, which cost more than a single adjoint
 reconstruction.
+The locally low-rank example reconstructs eight echoes jointly from different
+sets of phase-encoding lines.
 
 .. toctree::
    :maxdepth: 1
@@ -44,6 +46,7 @@ reconstruction.
    _notebooks/iterative_sense_reconstruction_with_regularization
    _notebooks/pgd_wavelet_reconstruction
    _notebooks/tv_minimization_reconstruction_pdhg
+   _notebooks/locally_low_rank_reconstruction
    _notebooks/motion_corrected_reconstruction
    _notebooks/b0_correction
 
