@@ -13,13 +13,28 @@ from mr2.data.DcfData import DcfData
 from mr2.data.IData import IData
 from mr2.data.KData import KData
 from mr2.data.KNoise import KNoise
-from mr2.operators import DensityCompensationOp, LinearOperator, PatchOp, RearrangeOp, SensitivityOp, ZeroPadOp
+from mr2.operators import DensityCompensationOp, LinearOperator, PatchOp, SensitivityOp, ZeroPadOp
 from mr2.operators.functionals import L2NormSquared, NuclearNorm
 from mr2.utils import normalize_index
 
 
+class _CasoratiOp(LinearOperator):
+    """Arrange a volume or patch as a matrix with one column per series entry."""
+
+    def __init__(self, series_dim: int, spatial_shape: Sequence[int]) -> None:
+        super().__init__()
+        self.series_dim = series_dim
+        self.spatial_shape = tuple(spatial_shape)
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor]:
+        return (x.flatten(-len(self.spatial_shape)).movedim(self.series_dim, -1),)
+
+    def adjoint(self, x: torch.Tensor) -> tuple[torch.Tensor]:
+        return (x.movedim(-1, self.series_dim).unflatten(-1, self.spatial_shape),)
+
+
 class _SumNuclearNorm(NuclearNorm):
-    """Sum independent matrix penalties for the scalar PDHG callback objective."""
+    """Sum matrix penalties before PDHG adds the scalar data fidelity to avoid broadcasting."""
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor]:
         return (super().forward(x)[0].sum(),)
@@ -38,9 +53,18 @@ class LowRankReconstruction(DirectReconstruction):
     --------
     For ``(time, slice, coils, 1, y, x)``, reconstruct each slice independently::
 
+        from mr2.algorithms.reconstruction import LowRankReconstruction
+
         global_recon = LowRankReconstruction(kdata, series_dim=0, regularization_weight=0.1)
-        local_recon = LowRankReconstruction(kdata, series_dim=0, regularization_weight=0.02, patch_size=(8, 8))
-        global_image, local_image = global_recon(kdata), local_recon(kdata)
+        global_image = global_recon(kdata)
+
+        local_recon = LowRankReconstruction(
+            kdata, series_dim=0, patch_size=(8, 8), stride=(4, 4), regularization_weight=0.02
+        )
+        local_image = local_recon(kdata)
+
+    The weights are illustrative. With 8 by 8 patches and stride 4, each interior
+    voxel participates in four matrices. Omit ``stride`` for disjoint patches.
     """
 
     def __init__(
@@ -70,7 +94,7 @@ class LowRankReconstruction(DirectReconstruction):
         csm
             Sensitivities, estimator, or `None` to reconstruct individual coils.
         noise
-            Noise for prewhitening data and coil sensitivities.
+            Noise for prewhitening data and coil sensitivities. Supply explicit maps in the original coil basis.
         dcf
             Density compensation for the initial adjoint reconstruction and sensitivity estimation only.
         series_dim
@@ -113,32 +137,25 @@ class LowRankReconstruction(DirectReconstruction):
         self.tolerance = tolerance
         self.callback = callback
 
-    def _matrix_operator(self, shape: torch.Size) -> LinearOperator:
-        """Arrange each volume or patch as a voxel-by-series matrix."""
-        series = normalize_index(len(shape), self.series_dim)
-        if series >= len(shape) - 4:
+    def _regularization_operator(self, shape: torch.Size) -> LinearOperator:
+        """Form one Casorati matrix per volume or spatial patch."""
+        series_dim = normalize_index(len(shape), self.series_dim)
+        if series_dim >= len(shape) - 4:
             raise ValueError('series_dim must precede the coil and spatial dimensions')
 
-        size = self.patch_size if self.patch_size is not None else shape[-3:]
-        axes = [f'd{i}' for i in range(len(shape) - len(size))]
-        axes[series] = 'series'
-        batch = ' '.join(axis for axis in axes if axis != 'series')
-        spatial = 'zyx'[-len(size) :]
-        voxels = ' '.join(spatial)
-        matrices = RearrangeOp(
-            f'... {" ".join(axes)} {voxels} -> ... {batch} ({voxels}) series',
-            dict(zip(spatial, size, strict=True)),
-        )
-        if self.stride is None:
-            return matrices
+        if self.patch_size is None:
+            return _CasoratiOp(series_dim, shape[-3:])
 
+        size = self.patch_size
+        assert self.stride is not None
         dim = tuple(range(-len(size), 0))
         original = shape[-len(size) :]
         padded = tuple(
             p + max(0, math.ceil((n - p) / s)) * s for n, p, s in zip(original, size, self.stride, strict=True)
         )
         patches = PatchOp(dim, size, self.stride, domain_size=padded)
-        return matrices @ patches @ ZeroPadOp(dim, original, padded)
+        # PatchOp prepends a patch index to the image dimensions.
+        return _CasoratiOp(series_dim + 1, size) @ patches @ ZeroPadOp(dim, original, padded)
 
     def forward(self, kdata: KData) -> IData:
         """Reconstruct the series and retain its original axis order."""
@@ -152,7 +169,7 @@ class LowRankReconstruction(DirectReconstruction):
         (image,) = pdhg(
             f=fidelity | penalty,
             g=None,
-            operator=acquisition % self._matrix_operator(initial.shape),
+            operator=acquisition % self._regularization_operator(initial.shape),
             initial_values=(initial,),
             max_iterations=self.max_iterations,
             tolerance=self.tolerance,
