@@ -70,3 +70,11 @@ For learned reconstruction, :doc:`operators` explains how
 to keep gradients through an acquisition model and manage tuple outputs.
 ``mr2.nn`` provides neural network components; check each module's return
 type, since some return a tensor and others return tuples.
+The differentiable optimization notebook trains a CNN through a
+parameter fit, once through L-BFGS with implicit differentiation and once
+through dictionary matching, and runs on CPU without downloads.
+
+.. toctree::
+   :maxdepth: 1
+
+   _notebooks/differentiable_optimization
