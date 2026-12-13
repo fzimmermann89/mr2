@@ -27,14 +27,9 @@
 # Both use the same mono-exponential signal model and train the same CNN architecture.
 
 # %%
-from collections.abc import Callable
-from copy import deepcopy
-from functools import partial
-
 import mr2
 import torch
 
-image_size = mr2.data.SpatialDimension(z=1, y=32, x=32)
 echo_times = torch.linspace(0.01, 0.15, 8)
 signal_model = mr2.operators.models.MonoExponentialDecay(echo_times)
 
@@ -52,6 +47,9 @@ signal_model = mr2.operators.models.MonoExponentialDecay(echo_times)
 
 
 # %% tags=["hide-cell"] mystnb={"code_prompt_show": "Show phantom generation details"}
+image_size = mr2.data.SpatialDimension(z=1, y=32, x=32)
+
+
 def make_phantoms(count: int, seed: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Generate clean echoes and parameter maps with overlapping random ellipses."""
     rng = torch.Generator().manual_seed(seed)
@@ -159,7 +157,7 @@ def initializer(observations: torch.Tensor, _weight: torch.Tensor) -> tuple[torc
     # For a noise-free decay, log q = log M0 - t / T2: the slope gives T2, the intercept M0.
     times = echo_times[:4].reshape((-1,) + (1,) * (observations.ndim - 1))
     centered_times = times - times.mean()
-    # This supplies a constant warm start; gradients come through the objective.
+    # We detach the starting estimate because the backward pass differentiates the fitted objective.
     log_signal = observations[:4].detach().clamp_min(1e-3).log()
     slope = (centered_times * log_signal).sum(0) / centered_times.square().sum()
     t2 = (-slope).clamp(1 / 0.21, 1 / 0.025).reciprocal()
@@ -169,6 +167,8 @@ def initializer(observations: torch.Tensor, _weight: torch.Tensor) -> tuple[torc
 
 
 # %%
+from functools import partial
+
 fit = mr2.operators.OptimizerOp(
     objective_factory,
     initializer,
@@ -309,6 +309,10 @@ with torch.no_grad():
 
 
 # %%
+from collections.abc import Callable
+from copy import deepcopy
+
+
 def train(
     estimate: Callable[[torch.Tensor], tuple[torch.Tensor, torch.Tensor]], epochs: int, batch_size: int = 1
 ) -> tuple[torch.nn.Module, list[float]]:
@@ -342,10 +346,10 @@ def train(
 # system of the backward pass. We use small images and a shallow CNN to keep this
 # short on a CPU.
 
-# %%
+# %% tags=["hide-output"]
 lbfgs_cnn, lbfgs_losses = train(lbfgs_parameters, epochs=20)
 
-# %%
+# %% tags=["hide-output"]
 dictionary_cnn, dictionary_losses = train(dictionary_match, epochs=20)
 
 # %% [markdown]
@@ -393,7 +397,7 @@ for name, cnn, estimate in (
         (m0_error,) = mr2.operators.functionals.L1Norm(validation_m0, divide_by_n=True)(m0)
         (t2_error,) = mr2.operators.functionals.L1Norm(validation_t2, divide_by_n=True)(t2)
         print(f'{label:<18}{m0_error.item():>15.4f}{1000 * t2_error.item():>14.2f}')
-    validation_t2_maps[name] = t2
+        validation_t2_maps[label] = t2
 
 # %% [markdown]
 # We show three validation phantoms with different tissue values. All $T_2$ maps use the
@@ -405,10 +409,10 @@ fig, axes = plt.subplots(3, 5, figsize=(13, 8), layout='constrained')
 for row, index in enumerate((0, 3, 6)):
     maps = (
         validation_t2[index],
-        validation_t2_maps['L-BFGS'][index],
-        validation_t2_maps['Dictionary'][index],
-        validation_t2_maps['L-BFGS'][index] - validation_t2[index],
-        validation_t2_maps['Dictionary'][index] - validation_t2[index],
+        validation_t2_maps['CNN + L-BFGS'][index],
+        validation_t2_maps['CNN + Dictionary'][index],
+        validation_t2_maps['CNN + L-BFGS'][index] - validation_t2[index],
+        validation_t2_maps['CNN + Dictionary'][index] - validation_t2[index],
     )
     for column, (axis, image) in enumerate(zip(axes[row], maps, strict=True)):
         if column < 3:
