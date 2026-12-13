@@ -73,8 +73,11 @@ type, since some return a tensor and others return tuples.
 The differentiable optimization notebook uses BrainWeb tissue labels to
 simulate echoes and trains a CNN through L-BFGS fitting and dictionary
 matching on CPU.
+The ConvDecoder example fits an untrained network to a single undersampled
+acquisition, without a training dataset.
 
 .. toctree::
    :maxdepth: 1
 
    _notebooks/differentiable_optimization
+   _notebooks/conv_decoder_reconstruction
