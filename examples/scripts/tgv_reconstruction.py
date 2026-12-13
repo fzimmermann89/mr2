@@ -18,10 +18,11 @@
 # interrupts the ramp. We add complex Gaussian noise in k-space and apply the
 # adjoint of the orthonormal Fourier transform to obtain the noisy image.
 
-# %% tags=["hide-cell"] mystnb={"code_prompt_show": "Show phantom setup"}
+# %%
+import mr2
 import torch
 
-torch.manual_seed(8)
+# %% tags=["hide-cell"] mystnb={"code_prompt_show": "Show phantom setup"}
 size = 96
 y, x = torch.meshgrid(torch.linspace(-1, 1, size), torch.linspace(-1, 1, size), indexing='ij')
 support = (x / 0.88) ** 2 + (y / 0.8) ** 2 < 1
@@ -29,10 +30,9 @@ disk = (x - 0.28) ** 2 + y**2 < 0.18**2
 reference = (0.5 + 0.4 * x) * support + 0.28 * disk
 
 # %%
-import mr2
-
 fourier = mr2.operators.FastFourierOp(dim=(-2, -1))
 (clean,) = fourier(reference.to(torch.complex64))
+torch.manual_seed(8)
 data = clean + 0.08 * torch.randn_like(clean)
 (noisy,) = fourier.H(data)
 
@@ -43,6 +43,9 @@ data = clean + 0.08 * torch.randn_like(clean)
 #
 # $$\tfrac12\|Fu-b\|_2^2 + \alpha_1\|\nabla u\|_{2,1}.$$
 #
+# Here $F$ is the orthonormal Fourier transform and $\alpha_1$ controls
+# how strongly we penalize the gradient. We keep $F$ in the data term
+# so we can later replace it with an undersampled acquisition operator.
 # `~mr2.operators.FiniteDifferenceOp` stacks the two spatial derivatives
 # along a new first axis. `~mr2.operators.functionals.L21Norm` with
 # ``group_dim=0`` takes the length of this vector at each pixel and sums
@@ -56,20 +59,17 @@ data = clean + 0.08 * torch.randn_like(clean)
 # <project:tv_minimization_reconstruction_pdhg.ipynb> example for the splitting.
 
 # %%
-from mr2.algorithms.optimizers import pdhg
-from mr2.operators.functionals import L2NormSquared, L21Norm
-
 gradient = mr2.operators.FiniteDifferenceOp(dim=(-2, -1), mode='forward')
-fidelity = 0.5 * L2NormSquared(target=data)
-first = L21Norm(group_dim=0, weight=0.08)
-(tv,) = pdhg(
-    f=fidelity | first,
+fidelity = 0.5 * mr2.operators.functionals.L2NormSquared(target=data)
+first_order = mr2.operators.functionals.L21Norm(group_dim=0, weight=0.08)
+(tv,) = mr2.algorithms.optimizers.pdhg(
+    f=fidelity | first_order,
     g=None,
     operator=fourier % gradient,
     initial_values=(noisy,),
     primal_stepsize=0.2,
     dual_stepsize=0.2,
-    max_iterations=200,
+    max_iterations=500,
 )
 
 # %% [markdown]
@@ -81,6 +81,7 @@ first = L21Norm(group_dim=0, weight=0.08)
 # $$\tfrac12\|Fu-b\|_2^2 + \alpha_1\|\nabla u-v\|_{2,1}
 #    + \alpha_0\|E v\|_{2,1}, \qquad E v=\tfrac12(\nabla v+(\nabla v)^T).$$
 #
+# The weight $\alpha_0$ controls how strongly we penalize changes in $v$.
 # On the interior of a ramp, $v$ can match the constant gradient. Both
 # penalties then vanish. At a sharp edge, the first term in the regularizer
 # allows the image gradient to depart from the slowly varying field.
@@ -108,7 +109,7 @@ operator = mr2.operators.LinearOperatorMatrix(
         (zero, symmetric),
     )
 )
-second = L21Norm(group_dim=(0, 1), weight=0.16)
+second_order = mr2.operators.functionals.L21Norm(group_dim=(0, 1), weight=0.16)
 
 # %% [markdown]
 # We start with the same noisy image and a zero field. We keep the first
@@ -124,20 +125,21 @@ second = L21Norm(group_dim=(0, 1), weight=0.16)
 
 # %%
 field = torch.zeros_like(gradient(noisy)[0])
-tgv, _ = pdhg(
-    f=fidelity | first | second,
+tgv, _ = mr2.algorithms.optimizers.pdhg(
+    f=fidelity | first_order | second_order,
     g=None,
     operator=operator,
     initial_values=(noisy, field),
     primal_stepsize=0.2,
     dual_stepsize=0.2,
-    max_iterations=200,
+    max_iterations=500,
 )
 
 # %% [markdown]
 # ## Inspect a line through the disk
 #
-# The images show magnitude. The line profiles use the real component because
+# The dashed line marks the row used for the profiles. The images show
+# magnitude, while the profiles use the real component because
 # the simulated reference has zero phase. The relative errors include both
 # real and imaginary components over the entire image.
 
@@ -150,7 +152,7 @@ row = size // 2
 for axis, (label, image) in zip(axes, images.items(), strict=True):
     error = torch.linalg.vector_norm(image - reference) / torch.linalg.vector_norm(reference)
     axis.imshow(image.abs(), cmap='gray', vmin=0, vmax=1)
-    axis.set_title(f'{label}\nRelative error {error:.3f}')
+    axis.set_title(label if label == 'Reference' else f'{label}\nRelative error {error:.3f}')
     axis.set_axis_off()
 axes[0].axhline(row, color='tab:orange', linestyle='--')
 plt.show()
@@ -168,9 +170,9 @@ plt.show()
 
 # %% [markdown]
 # In the enlarged profile, TV produces short plateaus separated by jumps.
-# TGV follows the slope more smoothly. Yet TV has a slightly smaller error
-# over the whole image for these weights. The profile reveals a local
-# difference that the global error alone cannot describe.
+# TGV follows the slope more smoothly. The whole-image errors are close
+# after 500 iterations. They include the flat background and depend on
+# the iteration count, so they tell us little about staircasing on the ramp.
 #
 # ### Next steps
 #
