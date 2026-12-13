@@ -13,24 +13,9 @@ from mr2.data.DcfData import DcfData
 from mr2.data.IData import IData
 from mr2.data.KData import KData
 from mr2.data.KNoise import KNoise
-from mr2.operators import DensityCompensationOp, LinearOperator, PatchOp, SensitivityOp, ZeroPadOp
+from mr2.operators import CasoratiOp, DensityCompensationOp, LinearOperator, PatchOp, SensitivityOp, ZeroPadOp
 from mr2.operators.functionals import L2NormSquared, NuclearNorm
 from mr2.utils import normalize_index
-
-
-class _CasoratiOp(LinearOperator):
-    """Arrange a volume or patch as a matrix with one column per series entry."""
-
-    def __init__(self, series_dim: int, spatial_shape: Sequence[int]) -> None:
-        super().__init__()
-        self.series_dim = series_dim
-        self.spatial_shape = tuple(spatial_shape)
-
-    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor]:
-        return (x.flatten(-len(self.spatial_shape)).movedim(self.series_dim, -1),)
-
-    def adjoint(self, x: torch.Tensor) -> tuple[torch.Tensor]:
-        return (x.movedim(-1, self.series_dim).unflatten(-1, self.spatial_shape),)
 
 
 class _SumNuclearNorm(NuclearNorm):
@@ -144,7 +129,7 @@ class LowRankReconstruction(DirectReconstruction):
             raise ValueError('series_dim must precede the coil and spatial dimensions')
 
         if self.patch_size is None:
-            return _CasoratiOp(series_dim, shape[-3:])
+            return CasoratiOp(series_dim, shape[-3:])
 
         size = self.patch_size
         assert self.stride is not None
@@ -155,7 +140,7 @@ class LowRankReconstruction(DirectReconstruction):
         )
         patches = PatchOp(dim, size, self.stride, domain_size=padded)
         # PatchOp prepends a patch index to the image dimensions.
-        return _CasoratiOp(series_dim + 1, size) @ patches @ ZeroPadOp(dim, original, padded)
+        return CasoratiOp(series_dim + 1, size) @ patches @ ZeroPadOp(dim, original, padded)
 
     def forward(self, kdata: KData) -> IData:
         """Reconstruct the series and retain its original axis order."""

@@ -12,6 +12,7 @@ from mr2.operators.Functional import (
 from mr2.operators import functionals, models
 from mr2.operators.AveragingOp import AveragingOp
 from mr2.operators.CartesianSamplingOp import CartesianSamplingOp, CartesianMaskingOp
+from mr2.operators.CasoratiOp import CasoratiOp
 from mr2.operators.ConjugateGradientOp import ConjugateGradientOp
 from mr2.operators.ConstraintsOp import ConstraintsOp
 from mr2.operators.ConvolutionOp import ConvolutionOp
@@ -51,6 +52,7 @@ __all__ = [
     'AveragingOp',
     'CartesianMaskingOp',
     'CartesianSamplingOp',
+    'CasoratiOp',
     'ConjugateGradientOp',
     'ConjugatePhaseFourierOp',
     'ConstraintsOp',
