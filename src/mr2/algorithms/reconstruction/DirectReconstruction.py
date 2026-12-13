@@ -98,7 +98,7 @@ class DirectReconstruction(Reconstruction):
         return self.direct_reconstruction(kdata)
 
     def _iterative_initial_value(
-        self, acquisition_model: LinearOperator, data: torch.Tensor, right_hand_side: torch.Tensor
+        self, acquisition_model: LinearOperator, data: torch.Tensor, right_hand_side: torch.Tensor | None = None
     ) -> torch.Tensor:
         """Return an initial image estimate for iterative reconstruction.
 
@@ -106,6 +106,8 @@ class DirectReconstruction(Reconstruction):
         return zeros with the image shape expected by the iterative solver.
         """
         if self.dcf_op is None:
+            if right_hand_side is None:
+                (right_hand_side,) = acquisition_model.H(data)
             return torch.zeros_like(right_hand_side)
 
         (u,) = (acquisition_model.H @ self.dcf_op)(data)

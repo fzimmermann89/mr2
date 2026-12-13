@@ -46,8 +46,8 @@ def test_l1_cuda_tensor_weight_requires_move() -> None:
     torch.testing.assert_close(f.cuda().prox_convex_conj(x.cuda())[0].cpu(), expected)
 
 
-@pytest.mark.parametrize('shape', [[1, 2, 3], ()])
-@pytest.mark.parametrize('dim', [None, -2])
+@pytest.mark.parametrize('shape', [[1, 2, 3, 4], ()])
+@pytest.mark.parametrize('dim', [None, -3])
 @pytest.mark.parametrize('keepdim', [True, False])
 @pytest.mark.parametrize('functional', FUNCTIONALS)
 def test_functional_shape(functional: type[ElementaryFunctional], shape: torch.Size, dim: int | None, keepdim: bool):
@@ -72,7 +72,7 @@ def test_functional_shape(functional: type[ElementaryFunctional], shape: torch.S
     if functional is L21Norm:
         reduced.add(len(shape) - 1)
     elif functional is NuclearNorm:
-        reduced = {len(shape) - 2, len(shape) - 1}
+        reduced.update((len(shape) - 2, len(shape) - 1))
     expected_shape = (
         tuple(1 if i in reduced else size for i, size in enumerate(shape))
         if keepdim
@@ -81,8 +81,8 @@ def test_functional_shape(functional: type[ElementaryFunctional], shape: torch.S
     assert fx.shape == expected_shape
 
 
-@pytest.mark.parametrize('shape', [[2, 3, 4], ()])
-@pytest.mark.parametrize('dim', [None, (0, -2)])
+@pytest.mark.parametrize('shape', [[2, 3, 4, 5], ()])
+@pytest.mark.parametrize('dim', [None, (0, -3)])
 @pytest.mark.parametrize('keepdim', [True, False])
 @pytest.mark.parametrize('functional', FUNCTIONALS)
 def test_functional_divide_by_n(
@@ -115,7 +115,7 @@ def test_functional_divide_by_n(
     if functional is L21Norm:
         outer = tuple(d for d in outer if d != len(shape) - 1)
     elif functional is NuclearNorm:
-        outer = (len(shape) - 2, len(shape) - 1)
+        outer = tuple(d for d in outer if d < len(shape) - 2)
     n = 1
     for d in outer:
         n *= shape[d]

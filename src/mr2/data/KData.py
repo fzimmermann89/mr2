@@ -885,7 +885,7 @@ class KData(Dataclass):
            technique for faster reconstruction with many channels. MRM 26. https://doi.org/10.1016/j.mri.2007.04.010
 
         """
-        from mr2.operators import PCACompressionOp, RearrangeOp
+        from mr2.operators import CasoratiOp, PCACompressionOp
 
         coil_dim = normalize_index(self.data.ndim, -4)
 
@@ -898,32 +898,24 @@ class KData(Dataclass):
         if batch_dims is not None and joint_dims is not Ellipsis:
             raise ValueError('Either batch_dims or joint_dims can be defined not both.')
 
-        all_dims = tuple(range(self.data.ndim))
-        dim_names = (*[f'other{dim}' for dim in all_dims[:-4]], 'coils', 'kz', 'ky', 'kx')
-
         if joint_dims is not Ellipsis:
             joint_dims_normalized = normalize_indices(self.data.ndim, joint_dims)
             if coil_dim in joint_dims_normalized:
                 raise ValueError('Coil dimension must not be in joint_dims')
-            batch_dims_normalized = tuple(
-                dim for dim in all_dims if dim not in joint_dims_normalized and dim != coil_dim
-            )
         else:
             batch_dims_normalized = normalize_indices(self.data.ndim, batch_dims)
             if coil_dim in batch_dims_normalized:
                 raise ValueError('Coil dimension must not be in batch_dims')
             joint_dims_normalized = tuple(
-                dim for dim in all_dims if dim not in batch_dims_normalized and dim != coil_dim
+                dim for dim in range(self.data.ndim) if dim not in batch_dims_normalized and dim != coil_dim
             )
 
-        batch_pattern = ' '.join(dim_names[dim] for dim in batch_dims_normalized)
-        joint_pattern = ' '.join(dim_names[dim] for dim in joint_dims_normalized)
-        input_pattern = ' '.join(dim_names)
-        to_pca_layout = RearrangeOp(
-            f'{input_pattern} -> {batch_pattern} ({joint_pattern}) coils',
-            {dim_names[dim]: self.data.shape[dim] for dim in joint_dims_normalized},
+        # Keep the coil and joint axes relative to the end when reusing the compression operator.
+        to_pca_layout = CasoratiOp(
+            dim=-4,
+            domain_size=tuple(self.data.shape[d] for d in joint_dims_normalized),
+            joint_dims=tuple(d - self.data.ndim for d in joint_dims_normalized),
         )
-
         (kdata_flattened,) = to_pca_layout(self.data)
         pca_compression_op = PCACompressionOp(data=kdata_flattened, n_components=n_compressed_coils, rotate=rotate)
         compression_op = to_pca_layout.H @ pca_compression_op @ to_pca_layout

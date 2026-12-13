@@ -18,9 +18,9 @@ def test_diagonal(dtype: torch.dtype, shape: tuple[int, ...], divide_by_n: bool)
     weight = torch.arange(1, x[..., :1, :1].numel() + 1, dtype=torch.float64).reshape(*shape[:-2], 1, 1)
     sigma = weight * 0.4
     f = NuclearNorm(target=target, weight=weight, divide_by_n=divide_by_n)
-    radius = weight / (shape[-2] * shape[-1]) if divide_by_n else weight
+    radius = weight / weight.numel() if divide_by_n else weight
     expected_value = radius * 7
-    torch.testing.assert_close(f(x + target)[0], expected_value[..., 0, 0])
+    torch.testing.assert_close(f(x + target)[0], expected_value.sum())
     shrunk = torch.relu(singular_values - (sigma * radius)[..., 0])
     clipped = torch.minimum(singular_values, radius[..., 0])
     primal = torch.zeros_like(x)
@@ -45,9 +45,8 @@ def test_moreau(dtype: torch.dtype, divide_by_n: bool):
     dual = f.prox_convex_conj(x / step, 1 / step)[0]
     torch.testing.assert_close(primal + step * dual, x)
     expected = torch.linalg.matrix_norm(x - target, ord='nuc') * weight.abs().flatten()
-    if divide_by_n:
-        expected /= 15
-    torch.testing.assert_close(f(x)[0], expected)
+    torch.testing.assert_close(f(x)[0], expected.mean() if divide_by_n else expected.sum())
+    torch.testing.assert_close(NuclearNorm(target, weight, dim=(), divide_by_n=divide_by_n)(x)[0], expected)
 
 
 def test_matrix_parameters():
