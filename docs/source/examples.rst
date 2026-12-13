@@ -75,9 +75,12 @@ simulate echoes and trains a CNN through L-BFGS fitting and dictionary
 matching on CPU.
 The ConvDecoder example fits an untrained network to a single undersampled
 acquisition, without a training dataset.
+The MoDL example trains a small unrolled network with conjugate-gradient
+data consistency on simulated BrainWeb images.
 
 .. toctree::
    :maxdepth: 1
 
    _notebooks/differentiable_optimization
    _notebooks/conv_decoder_reconstruction
+   _notebooks/simple_modl
