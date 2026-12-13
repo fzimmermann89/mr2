@@ -3,8 +3,7 @@ Examples
 
 Each notebook includes data acquisition and plotting cells, with a Colab
 badge for running it in a browser. Downloads need network access and local
-storage. The B0 correction and differentiable optimization notebooks generate
-phantoms instead.
+storage. The B0 correction notebook generates a phantom instead.
 The Colab install cell installs the PyPI release if ``mr2`` is absent. For
 APIs only available on main, replace it with the GitHub installation from
 :doc:`user_guide`.
@@ -71,9 +70,9 @@ For learned reconstruction, :doc:`operators` explains how
 to keep gradients through an acquisition model and manage tuple outputs.
 ``mr2.nn`` provides neural network components; check each module's return
 type, since some return a tensor and others return tuples.
-The differentiable optimization notebook trains a CNN through a
-parameter fit, once through L-BFGS with implicit differentiation and once
-through dictionary matching. It runs on CPU.
+The differentiable optimization notebook uses BrainWeb tissue labels to
+simulate echoes and trains a CNN through L-BFGS fitting and dictionary
+matching on CPU.
 
 .. toctree::
    :maxdepth: 1

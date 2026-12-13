@@ -34,74 +34,82 @@ echo_times = torch.linspace(0.01, 0.15, 8)
 signal_model = mr2.operators.models.MonoExponentialDecay(echo_times)
 
 # %% [markdown]
-# ## Generate phantoms
+# ## Simulate echoes from BrainWeb tissue labels
 #
-# We simulate eight echoes using $q_t(M_0,T_2)=M_0\exp(-t/T_2)$, where $M_0$ is the
-# amplitude at zero echo time and a longer $T_2$ gives a slower decay.
-# Each phantom consists of three to twelve overlapping ellipses with random $M_0$
-# and $T_2$ values on a random background.
+# We use the 1 mm discrete [BrainWeb anatomical model](https://brainweb.bic.mni.mcgill.ca/brainweb/anatomic_normal.html)
+# (0.63 MB download). BrainWeb provides the anatomy. We assign each tissue an
+# illustrative $M_0$ and $T_2$ so that we know the target maps exactly.
+# The values are chosen to lie inside the fitting ranges used below.
 #
-# Training uses 32 phantoms with new Gaussian noise at each update. Validation
-# uses 8 other phantoms with fixed noise. The noise level differs between phantoms.
-# We work with echo images here, without simulating a k-space acquisition.
+# We select a central region containing only cerebrospinal fluid, gray matter
+# and white matter. Each axial slice gives four non-overlapping $32\times32$
+# patches. We train on eight slices and validate on two higher slices of the
+# same brain. This split tests new patches within one anatomy.
+
+# %% tags=["hide-cell"] mystnb={"code_prompt_show": "Show BrainWeb download and patch selection"}
+import gzip
+
+import numpy as np
+import requests
+
+response = requests.get(
+    'https://brainweb.bic.mni.mcgill.ca/cgi/brainweb1',
+    params={
+        'do_download_alias': 'phantom_1.0mm_normal_crisp',
+        'format_value': 'raw_byte',
+        'zip_value': 'gnuzip',
+        'download_for_real': '[Start download!]',
+    },
+    timeout=60,
+)
+response.raise_for_status()
+volume = np.frombuffer(gzip.decompress(response.content), dtype=np.uint8).reshape(181, 217, 181)
+slices = [104, 106, 110, 112, 116, 118, 122, 124, 130, 134]
+regions = torch.tensor(volume[slices, 80:144, 58:122], dtype=torch.long)
+labels = regions.unfold(1, 32, 32).unfold(2, 32, 32).reshape(-1, 32, 32)
+
+# %% [markdown]
+# BrainWeb labels 1, 2 and 3 denote cerebrospinal fluid, gray matter and
+# white matter, respectively. We simulate eight echoes with
+# $q_t(M_0,T_2)=M_0\exp(-t/T_2)$, where $M_0$ is the signal at zero echo
+# time. Both $T_2$ and the echo times are in seconds.
+
+# %%
+m0_maps = torch.tensor([1.2, 0.9, 0.75])[labels - 1]
+t2_maps = torch.tensor([0.18, 0.10, 0.07])[labels - 1]
+(echoes,) = signal_model(m0_maps, t2_maps)  # (echo, patch, y, x)
+train_echoes, validation_echoes = echoes.split((32, 8), dim=1)
+train_m0, validation_m0 = m0_maps.split((32, 8))
+train_t2, validation_t2 = t2_maps.split((32, 8))
+
+# %% [markdown]
+# We draw fresh Gaussian noise for each training patch at every epoch.
+# Both estimators see the same fixed noisy validation patches.
 
 
-# %% tags=["hide-cell"] mystnb={"code_prompt_show": "Show phantom generation details"}
-image_size = mr2.data.SpatialDimension(z=1, y=32, x=32)
-
-
-def make_phantoms(count: int, seed: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Generate clean echoes and parameter maps with overlapping random ellipses."""
-    rng = torch.Generator().manual_seed(seed)
-    m0_maps, t2_maps = [], []
-    for _ in range(count):
-        m0 = torch.full((image_size.y, image_size.x), 0.55 + 0.85 * torch.rand((), generator=rng).item())
-        t2 = torch.full_like(m0, 0.035 + 0.145 * torch.rand((), generator=rng).item())
-        ellipse_count = int(torch.randint(3, 13, (), generator=rng))
-        for center_x, center_y, radius_x, radius_y in torch.rand((ellipse_count, 4), generator=rng):
-            ellipse = mr2.phantoms.EllipseParameters(
-                center_x=0.8 * (center_x.item() - 0.5),
-                center_y=0.8 * (center_y.item() - 0.5),
-                radius_x=0.025 + 0.235 * radius_x.item(),
-                radius_y=0.025 + 0.235 * radius_y.item(),
-                intensity=1,
-            )
-            # Replace both parameter values inside this ellipse, including overlaps.
-            mask = mr2.phantoms.EllipsePhantom([ellipse]).image_space(image_size).real.squeeze() > 0
-            m0[mask] = 0.55 + 0.85 * torch.rand((), generator=rng).item()
-            t2[mask] = 0.035 + 0.145 * torch.rand((), generator=rng).item()
-        m0_maps.append(m0)
-        t2_maps.append(t2)
-    m0, t2 = torch.stack(m0_maps), torch.stack(t2_maps)
-    # One model evaluation produces every echo for every voxel in the batch.
-    (echoes,) = signal_model(m0, t2)  # (echo, phantom, y, x)
-    return echoes, m0, t2
-
-
+# %%
 def add_noise(echoes: torch.Tensor, rng: torch.Generator) -> torch.Tensor:
-    """Add Gaussian noise with a separate standard deviation for each phantom."""
+    """Add Gaussian noise with a separate standard deviation for each patch."""
     sigma = 0.015 + 0.03 * torch.rand((1, echoes.shape[1], 1, 1), generator=rng)
     return echoes + sigma * torch.randn(echoes.shape, generator=rng)
 
 
 # %%
-train_echoes, train_m0, train_t2 = make_phantoms(32, seed=7)
-validation_echoes, validation_m0, validation_t2 = make_phantoms(8, seed=19)
 validation_data = add_noise(validation_echoes, torch.Generator().manual_seed(20))
 
 # %% [markdown]
-# Here are four training phantoms, with $M_0$ in the first row and $T_2$ in the
-# second row. We use the same color scales for all four phantoms.
+# Here are four training patches, with $M_0$ in the first row and $T_2$ in the
+# second row. We use the same color scales for all four patches.
 
-# %% tags=["hide-input"] mystnb={"code_prompt_show": "Show phantom plotting code"}
+# %% tags=["hide-input"] mystnb={"code_prompt_show": "Show patch plotting code"}
 import matplotlib.pyplot as plt
 from cmap import Colormap
 
 fig, axes = plt.subplots(2, 4, figsize=(10, 5), layout='constrained')
 for index in range(4):
-    m0_image = axes[0, index].imshow(train_m0[index], vmin=0.55, vmax=1.4, cmap='gray')
-    t2_image = axes[1, index].imshow(1000 * train_t2[index], vmin=35, vmax=180, cmap=Colormap('navia').to_mpl())
-    axes[0, index].set_title(f'Phantom {index + 1}')
+    m0_image = axes[0, index].imshow(train_m0[index], vmin=0.7, vmax=1.2, cmap='gray')
+    t2_image = axes[1, index].imshow(1000 * train_t2[index], vmin=60, vmax=180, cmap=Colormap('navia').to_mpl())
+    axes[0, index].set_title(f'Patch {index + 1}')
     axes[0, index].set_axis_off()
     axes[1, index].set_axis_off()
 fig.colorbar(m0_image, ax=list(axes[0]), label='$M_0$ (a.u.)', shrink=0.8)
@@ -304,8 +312,8 @@ with torch.no_grad():
 # Each batch passes through the CNN and then the parameter estimator. The loss
 # compares the fitted maps with the training targets. Calling ``backward`` sends
 # gradients through the estimator to the CNN; Adam then updates the CNN weights.
-# We shuffle the training phantoms and draw fresh noise each epoch. Both runs start
-# from the same weights and see the same phantom order and noise.
+# We shuffle the training patches and draw fresh noise each epoch. Both runs start
+# from the same weights and see the same patch order and noise.
 
 
 # %%
@@ -400,7 +408,7 @@ for name, cnn, estimate in (
         validation_t2_maps[label] = t2
 
 # %% [markdown]
-# We show three validation phantoms with different tissue values. All $T_2$ maps use the
+# We show three validation patches. All $T_2$ maps use the
 # same color scale. The last two columns show the error of each estimator after the
 # CNN correction.
 
@@ -416,7 +424,7 @@ for row, index in enumerate((0, 3, 6)):
     )
     for column, (axis, image) in enumerate(zip(axes[row], maps, strict=True)):
         if column < 3:
-            t2_image = axis.imshow(1000 * image, vmin=35, vmax=180, cmap=Colormap('navia').to_mpl())
+            t2_image = axis.imshow(1000 * image, vmin=60, vmax=180, cmap=Colormap('navia').to_mpl())
         else:
             error_image = axis.imshow(1000 * image, vmin=-30, vmax=30, cmap='RdBu_r')
         axis.set_axis_off()
