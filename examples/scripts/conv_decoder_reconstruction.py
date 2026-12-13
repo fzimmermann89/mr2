@@ -23,13 +23,17 @@
 # by Borreguero, Fernández-García and Alonso (CC BY 4.0).
 # The example downloads one 24 MB subject archive and fits a 120 x 160 slice on CPU.
 
-# %% tags=["hide-cell"] mystnb={"code_prompt_show": "Show download details"}
+# %% tags=["hide-cell"] mystnb={"code_prompt_show": "Show download and setup details"}
 import os
 import tempfile
 from pathlib import Path
 from zipfile import ZipFile
 
+import torch
 import zenodo_get
+
+# Two CPU threads avoid excessive overhead for the small convolutions used below.
+torch.set_num_threads(2)
 
 # Keep the archive and extracted raw file in a temporary directory.
 tmp = tempfile.TemporaryDirectory()
@@ -58,13 +62,9 @@ with ZipFile(data_folder / 'Subject 1.zip') as archive:
 # still contains the noise of the acquisition.
 
 # %%
-import matplotlib.pyplot as plt
 import mr2
 import torch
 
-# Two CPU threads avoid excessive overhead for these small convolutions.
-torch.set_num_threads(2)
-torch.manual_seed(7)
 kdata = mr2.data.KData.from_file(raw_path, mr2.data.traj_calculators.KTrajectoryCartesian())
 source_fourier = mr2.operators.FourierOp.from_kdata(kdata)
 (source_volume,) = source_fourier.H(kdata.data)
@@ -88,6 +88,7 @@ height, width = reference.shape[-2:]
 # fitting problem near unit intensity and does not require the reference.
 
 # %%
+torch.manual_seed(7)
 mask = torch.zeros(1, 1, 1, height, 1)
 mask[..., torch.randperm(height)[: height // 2], :] = 1
 mask[..., height // 2 - 8 : height // 2 + 8, :] = 1
@@ -104,6 +105,8 @@ reference = reference / scale
 acquired_samples = mask.sum() * width
 
 # %% tags=["hide-input"] mystnb={"code_prompt_show": "Show sampling plot details"}
+import matplotlib.pyplot as plt
+
 fig, axis = plt.subplots(figsize=(6, 3))
 axis.imshow(mask[0, 0, 0].expand(-1, width), cmap='gray', aspect='auto', vmin=0, vmax=1)
 axis.set(
@@ -146,8 +149,9 @@ optimizer = torch.optim.Adam(decoder.parameters(), lr=0.005)
 # The loss is the squared residual on the acquired samples. After each update,
 # we record it together with the relative error of the complex image,
 # $\|x-x_\mathrm{ref}\|_2/\|x_\mathrm{ref}\|_2$ (NRMSE). The reference enters
-# only this evaluation, not the loss. We keep the images after 300 and 1000
-# updates.
+# only this evaluation, not the loss. The first entry of each trace belongs to
+# the initial prediction before any update. We keep the images after 300 and
+# 1000 updates.
 
 
 # %%
@@ -164,7 +168,7 @@ for update in range(n_updates + 1):
     loss = (prediction - measurement).abs().square().sum() / acquired_samples
     fidelity_history.append(loss.item())
     error_history.append(nrmse(image.detach()))
-    if update in (300, n_updates):
+    if update in (3 * n_updates // 10, n_updates):
         snapshots[update] = image.detach()
     if update < n_updates:
         optimizer.zero_grad()
@@ -200,20 +204,20 @@ plt.show()
 
 # %% [markdown]
 # The zero-filled image shows aliasing as ripples outside the knee and streaks
-# across it. The decoder suppresses most of this aliasing. After 300 updates,
-# it has recovered the outline and the large structures, but the image is still
-# smooth. After 1000 updates, the tissue boundaries are sharper, but fine detail
-# inside the joint remains blurred compared with the reference. The NRMSE is
-# about 0.23 for the zero-filled image, 0.19 after 300 updates and 0.16 after
-# 1000 updates.
+# across it. The decoder suppresses most of this aliasing. With the default
+# settings, it has recovered the outline and the large structures after 300
+# updates, but the image is still smooth. After 1000 updates, the tissue
+# boundaries are sharper, but fine detail inside the joint remains blurred
+# compared with the reference. The NRMSE is about 0.23 for the zero-filled
+# image, 0.19 after 300 updates and 0.16 after 1000 updates.
 #
 # Between 300 and 1000 updates, the data fidelity decreases by more than half,
 # whereas the image error decreases by only about 15 %. The residual on the
 # acquired lines therefore says little about the missing lines.
 #
 # ```{note}
-# The image error does not increase within 1000 updates here, so this run does
-# not show overfitting. The reference shares its noise with the measurement,
+# The NRMSE is lower after 1000 than after 300 updates, so this run does not
+# show overfitting. The reference shares its noise with the measurement,
 # which makes fitting the acquired noise lower this error. For a new scan
 # without a reference, choose the number of updates using held-out k-space
 # lines or a noise estimate.
@@ -223,7 +227,9 @@ plt.show()
 # ## Next steps
 #
 # Change the number of updates, the number of features or the sampling mask to
-# see how they affect the image. For measured `~mr2.data.KData`,
+# see how they affect the image. With only 100 updates, for example, the decoder
+# image still has a higher error than the zero-filled image. For measured
+# `~mr2.data.KData`,
 # `~mr2.algorithms.reconstruction.ConvDecoderReconstruction` sets up the
 # acquisition operator and the intensity scaling, uses a larger network by
 # default and accepts a callback for stopping. For reconstructions with explicit
