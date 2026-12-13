@@ -910,10 +910,11 @@ class KData(Dataclass):
                 dim for dim in range(self.data.ndim) if dim not in batch_dims_normalized and dim != coil_dim
             )
 
+        # Keep the coil and joint axes relative to the end when reusing the compression operator.
         to_pca_layout = CasoratiOp(
-            dim=coil_dim,
+            dim=-4,
             domain_size=tuple(self.data.shape[d] for d in joint_dims_normalized),
-            joint_dims=joint_dims_normalized,
+            joint_dims=tuple(d - self.data.ndim for d in joint_dims_normalized),
         )
         (kdata_flattened,) = to_pca_layout(self.data)
         pca_compression_op = PCACompressionOp(data=kdata_flattened, n_components=n_compressed_coils, rotate=rotate)

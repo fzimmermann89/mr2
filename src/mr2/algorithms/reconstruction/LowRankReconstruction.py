@@ -18,13 +18,6 @@ from mr2.operators.functionals import L2NormSquared, NuclearNorm
 from mr2.utils import normalize_index
 
 
-class _SumNuclearNorm(NuclearNorm):
-    """Sum matrix penalties before PDHG adds the scalar data fidelity to avoid broadcasting."""
-
-    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor]:
-        return (super().forward(x)[0].sum(),)
-
-
 class LowRankReconstruction(DirectReconstruction):
     r"""Reconstruct an image series with global or locally low-rank regularization.
 
@@ -56,7 +49,7 @@ class LowRankReconstruction(DirectReconstruction):
         self,
         kdata: KData | None = None,
         fourier_op: LinearOperator | None = None,
-        csm: Callable | CsmData | SensitivityOp | None = CsmData.from_idata_walsh,
+        csm: Callable[[IData], CsmData] | CsmData | SensitivityOp | None = CsmData.from_idata_walsh,
         noise: KNoise | None = None,
         dcf: DcfData | DensityCompensationOp | None = None,
         *,
@@ -81,7 +74,8 @@ class LowRankReconstruction(DirectReconstruction):
         noise
             Noise for prewhitening data and coil sensitivities. Supply explicit maps in the original coil basis.
         dcf
-            Density compensation for the initial adjoint reconstruction and sensitivity estimation only.
+            Density compensation for the scaled initial reconstruction and sensitivity estimation only.
+            Without density compensation, PDHG starts from zeros.
         series_dim
             Positive or negative image axis indexing frames, contrasts or echoes.
         regularization_weight
@@ -116,8 +110,8 @@ class LowRankReconstruction(DirectReconstruction):
                 raise ValueError('stride must have one positive step per patch dimension, at most the patch size')
         self.series_dim = series_dim
         self.regularization_weight = regularization_weight
-        self.patch_size = patch_size
-        self.stride = stride
+        self.patch_size = tuple(patch_size) if patch_size is not None else None
+        self.stride = tuple(stride) if stride is not None else None
         self.max_iterations = max_iterations
         self.tolerance = tolerance
         self.callback = callback
@@ -147,10 +141,10 @@ class LowRankReconstruction(DirectReconstruction):
         if self.noise is not None:
             kdata = prewhiten_kspace(kdata, self.noise)
         acquisition = self.fourier_op @ self.csm_op if self.csm_op is not None else self.fourier_op
-        initial_data = self.dcf_op(kdata.data)[0] if self.dcf_op is not None else kdata.data
-        (initial,) = acquisition.H(initial_data)
+        initial = self._iterative_initial_value(acquisition, kdata.data)
         fidelity = 0.5 * L2NormSquared(target=kdata.data)
-        penalty = _SumNuclearNorm(weight=self.regularization_weight)
+        weight = initial.real.new_tensor(self.regularization_weight)
+        penalty = NuclearNorm(weight=weight, sum_batch=True).to(initial.device)
         (image,) = pdhg(
             f=fidelity | penalty,
             g=None,

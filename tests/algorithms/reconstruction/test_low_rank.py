@@ -18,13 +18,13 @@ def test_volume_thresholding(patch_size: tuple[int, ...] | None, device: str) ->
     fourier = FastFourierOp()
     data = make_cartesian_kdata(fourier(image)[0])
     reconstruction = LowRankReconstruction(
-        fourier_op=fourier, csm=None, series_dim=0, regularization_weight=1.5, patch_size=patch_size, max_iterations=60
+        fourier_op=fourier, csm=None, series_dim=0, regularization_weight=0.3, patch_size=patch_size, max_iterations=60
     ).to(device)
     matrices = image.movedim(0, -1).flatten(2, 4)
     u, s, vh = torch.linalg.svd(matrices, full_matrices=False)
-    expected = (u * (s - 1.5).relu().unsqueeze(-2)) @ vh
+    expected = (u * (s - 0.3).relu().unsqueeze(-2)) @ vh
     actual = reconstruction(data).data.movedim(0, -1).flatten(2, 4)
-    torch.testing.assert_close(actual, expected, rtol=1e-6, atol=1e-6)
+    torch.testing.assert_close(actual, expected, rtol=1e-10, atol=1e-10)
 
 
 @pytest.mark.parametrize('ndim', [2, 3])

@@ -11,8 +11,8 @@ class NuclearNorm(ElementaryProximableFunctional):
     For each matrix in an input of shape ``(..., m, n)``, compute
     :math:`f(X) = |w| \sum_i s_i(X-b) / N`, where :math:`s_i` are singular
     values, :math:`b` is ``target``, and :math:`N=mn` if ``divide_by_n=True``
-    (otherwise :math:`N=1`). Batch axes are retained without reduction.
-    Use `~mr2.operators.RearrangeOp` to arrange other matrix axes externally.
+    (otherwise :math:`N=1`). Batch axes are retained unless ``sum_batch=True``.
+    Use `~mr2.operators.CasoratiOp` to arrange a series as a batch of matrices.
 
     Weights and proximal steps must broadcast to ``(..., 1, 1)`` without
     expanding the input batch shape. For input ``(B, m, n)``, use ``(B, 1, 1)``
@@ -26,6 +26,8 @@ class NuclearNorm(ElementaryProximableFunctional):
         weight: torch.Tensor | complex = 1.0,
         divide_by_n: bool = False,
         keepdim: bool = False,
+        *,
+        sum_batch: bool = False,
     ) -> None:
         """Initialize the nuclear norm.
 
@@ -38,12 +40,16 @@ class NuclearNorm(ElementaryProximableFunctional):
         divide_by_n
             Divide by the number of matrix entries, ``m*n``, in all methods.
         keepdim
-            Retain both matrix axes with size one in the forward result.
+            Retain reduced axes with size one in the forward result.
+        sum_batch
+            Sum the weighted norms over all matrices. This only changes the forward
+            result. Both proximal mappings already act independently on each matrix.
         """
         super().__init__(target, weight, dim=(-2, -1), divide_by_n=divide_by_n, keepdim=keepdim)
+        self.sum_batch = sum_batch
 
     def __call__(self, x: torch.Tensor) -> tuple[torch.Tensor]:
-        """Return one weighted sum of singular values per matrix.
+        """Compute weighted sums of singular values.
 
         Parameters
         ----------
@@ -52,7 +58,7 @@ class NuclearNorm(ElementaryProximableFunctional):
 
         Returns
         -------
-            Batch of norms, with two trailing singleton axes if ``keepdim=True``.
+            One norm per matrix or their sum if ``sum_batch=True``.
         """
         return super().__call__(x)
 
@@ -69,6 +75,8 @@ class NuclearNorm(ElementaryProximableFunctional):
         weight = self._divide_by_n(weight, x.shape)
         target = torch.broadcast_to(self.target.to(device=x.device), x.shape)
         value = torch.linalg.svdvals(x - target).sum(-1, keepdim=True).unsqueeze(-1) * weight
+        if self.sum_batch:
+            return (value.sum(dim=None, keepdim=self.keepdim),)
         return (value if self.keepdim else value[..., 0, 0],)
 
     def prox(self, x: torch.Tensor, sigma: torch.Tensor | float = 1.0) -> tuple[torch.Tensor]:
