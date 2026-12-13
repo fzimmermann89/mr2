@@ -1,25 +1,30 @@
 # %% [markdown]
 # # Training through qMRI parameter estimation
 #
-# Here we train a CNN to correct noisy echo images using a loss on the fitted
-# $M_0$ and $T_2$ maps. We compare two parameter estimation methods:
-# `~mr2.operators.OptimizerOp` with L-BFGS and
-# `~mr2.operators.DifferentiableDictionaryMatchOp`.
-# Both use the same mono-exponential signal model and CNN architecture.
+# In quantitative MRI we care about the parameter maps, not the images they are fitted
+# to. A denoiser trained on the echo images treats all echo errors alike, although
+# they affect the fitted $T_2$ very differently. It also needs noise-free echoes as
+# targets, whereas reference maps may be available from a separate, slower measurement.
+# A loss on the fitted maps avoids both problems, but its gradient has to pass
+# through the fit. End-to-end approaches such as PINQI
+# [[Zimmermann et al., 2024](https://doi.org/10.1109/TCI.2024.3388869)] train
+# reconstruction networks in this way.
 #
-# The training chain is
+# Here we train a CNN to correct noisy echo images using a loss on the fitted
+# $M_0$ and $T_2$ maps. The training chain is
 #
 # $$y \;\longrightarrow\; \widetilde y=y+f_\theta(y)
 #   \;\longrightarrow\; (M_0^*,T_2^*) \;\longrightarrow\; L.$$
 #
 # The CNN uses neighboring pixels to correct the echoes. The parameter estimator
-# then fits each voxel's decay curve. We supervise the fitted parameter maps, so a
-# training step must propagate gradients through the estimator back to the CNN.
-# The signal model and the dictionary remain fixed during training.
+# then fits each voxel's decay curve, and the loss compares the fitted maps with
+# their targets. A training step therefore propagates gradients through the
+# estimator back to the CNN.
 #
-# We train on random ellipse phantoms and compare the fitted maps on separate
-# validation phantoms at the end. Training uses a fixed number of epochs; runtime
-# depends on the CPU and the fitting method.
+# We do this with two estimators that MRtwo can differentiate:
+# `~mr2.operators.OptimizerOp`, which solves a nonlinear fit with L-BFGS, and
+# `~mr2.operators.DifferentiableDictionaryMatchOp`, which refines a dictionary match.
+# Both use the same mono-exponential signal model and train the same CNN architecture.
 
 # %%
 from collections.abc import Callable
@@ -29,33 +34,28 @@ from functools import partial
 import matplotlib.pyplot as plt
 import mr2
 import torch
+from cmap import Colormap
 
+# Double precision keeps the L-BFGS line search and the backward solve accurate.
 dtype = torch.float64
 image_size = mr2.data.SpatialDimension(z=1, y=32, x=32)
 echo_times = torch.linspace(0.01, 0.15, 8, dtype=dtype)
 signal_model = mr2.operators.models.MonoExponentialDecay(echo_times)
-batch_size = 1
 
 # %% [markdown]
 # ## Generate phantoms
 #
-# We vary the number, position and size of the ellipses. Each ellipse replaces the
-# underlying tissue values, so overlapping ellipses can form both bright and dark
-# regions. We draw $M_0$ and $T_2$ independently, including the background values.
-# Each map contains between three and twelve ellipses, with $M_0$ between 0.55 and
-# 1.4 arbitrary units and $T_2$ between 35 and 180 ms.
+# We simulate eight echoes using $q_t(M_0,T_2)=M_0\exp(-t/T_2)$, where $M_0$ is the
+# amplitude at zero echo time and a longer $T_2$ gives a slower decay.
+# Each phantom consists of three to twelve overlapping ellipses with random $M_0$
+# and $T_2$ values on a random background.
 #
-# We simulate eight echoes using
-# $q_t(M_0,T_2)=M_0\exp(-t/T_2)$. $M_0$ controls the amplitude at zero echo time;
-# $T_2$ controls how quickly it decays. A longer $T_2$ gives a slower decay.
-# Echo times and $T_2$ are in seconds in the code.
 # Training uses 32 phantoms with new Gaussian noise at each update. Validation
-# uses 8 other phantoms with fixed noise. The noise standard deviation
-# varies between 0.015 and 0.045 per phantom. All random generators have fixed seeds.
+# uses 8 other phantoms with fixed noise. The noise level differs between phantoms.
 # We work with echo images here, without simulating a k-space acquisition.
 
 
-# %%
+# %% tags=["hide-input"] mystnb={"code_prompt_show": "Show phantom generation code"}
 def make_phantoms(count: int, seed: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Generate clean echoes and parameter maps with overlapping random ellipses."""
     rng = torch.Generator().manual_seed(seed)
@@ -90,6 +90,7 @@ def add_noise(echoes: torch.Tensor, rng: torch.Generator) -> torch.Tensor:
     return echoes + sigma * torch.randn(echoes.shape, generator=rng, dtype=dtype)
 
 
+# %%
 train_echoes, train_m0, train_t2 = make_phantoms(32, seed=7)
 validation_echoes, validation_m0, validation_t2 = make_phantoms(8, seed=19)
 validation_data = add_noise(validation_echoes, torch.Generator().manual_seed(20))
@@ -102,7 +103,7 @@ validation_data = add_noise(validation_echoes, torch.Generator().manual_seed(20)
 fig, axes = plt.subplots(2, 4, figsize=(10, 5), layout='constrained')
 for index in range(4):
     m0_image = axes[0, index].imshow(train_m0[index], vmin=0.55, vmax=1.4, cmap='gray')
-    t2_image = axes[1, index].imshow(1000 * train_t2[index], vmin=35, vmax=180, cmap='viridis')
+    t2_image = axes[1, index].imshow(1000 * train_t2[index], vmin=35, vmax=180, cmap=Colormap('navia').to_mpl())
     axes[0, index].set_title(f'Phantom {index + 1}')
     axes[0, index].set_axis_off()
     axes[1, index].set_axis_off()
@@ -113,40 +114,29 @@ plt.show()
 # %% [markdown]
 # ## Fit the parameters with L-BFGS
 #
-# We first use `~mr2.operators.OptimizerOp` to minimize a nonlinear least-squares
-# objective. L-BFGS repeatedly evaluates this objective and its gradient. It uses a
-# short history of parameter and gradient differences to approximate inverse
-# curvature, and a line search chooses how far to move along each search direction.
-# This fits the parameters without forming a full Hessian in the forward pass.
+# `~mr2.operators.OptimizerOp` wraps an optimization problem as an operator: its
+# inputs define the problem, and its outputs are the minimizer. Here the input is
+# the corrected echo images $\widetilde y$ and the problem is a nonlinear
+# least-squares fit, which we solve with L-BFGS.
 #
-# The inner objective measures agreement with the corrected echo images. It has
-# no access to the target parameter maps. The outer training loss, defined below,
-# measures parameter error and updates the CNN.
+# This inner objective measures agreement with the corrected echoes. It has no
+# access to the target maps. The outer training loss, defined below, measures the
+# parameter error and updates the CNN.
 #
-# `~mr2.operators.ConstraintsOp` maps dimensionless variables $u,v$ to
+# `~mr2.operators.ConstraintsOp` maps unconstrained variables $u,v$ to
 # $M_0\in(0.3,1.8)$ and $T_2\in(0.015,0.23)$ s using sigmoid transforms.
-# For corrected echo images $\widetilde y$, the fit minimizes
+# The fit minimizes
 #
 # $$F(u,v;\widetilde y)=\tfrac12\operatorname{MSE}(q(C(u,v)),\widetilde y)
 #     +\tfrac\alpha2\big(\operatorname{MSE}(u,0)+\operatorname{MSE}(v,0)\big).$$
 #
-# We use `~mr2.operators.functionals.MSE` and fix $\alpha=1.25\times10^{-4}$.
-# The quadratic term weakly regularizes the fit towards the parameter midpoints.
-# We multiply the objective by the number of voxels to keep each voxel's gradient
-# scale independent of batch size. This constant does not change the minimizer;
-# absolute function-change stopping criteria can still depend on the total size.
+# The small quadratic term keeps the problem well-posed where the signal carries
+# little information about a parameter. It pulls the fit weakly towards the
+# middle of the bounds.
 #
-# The factory builds the objective. The initializer fits a straight line to the log
-# of the first four echoes and converts it to starting values for $M_0$ and $T_2$.
-# For a noise-free exponential, $\log q_t=\log M_0-t/T_2$, so the line's slope
-# gives $-1/T_2$ and its intercept gives $\log M_0$. We use the earlier echoes
-# because their signal is larger, and clamp the estimates to stay inside the bounds.
-# This is a starting guess; L-BFGS fits the original signal values, not their logs.
-#
-# Both factory and initializer receive the fit inputs. The factory returns a
-# callable objective; the initializer returns the two tensors to optimize.
-# ``@`` composes operators, and ``|`` adds scalar functionals acting on separate
-# inputs. We call operators as ``op(x)`` and unpack their tuple outputs.
+# `~mr2.operators.OptimizerOp` needs two functions, and both receive the operator's
+# inputs. The factory returns the objective to minimize. The initializer returns
+# the starting values, here from a quick log-linear fit to the first four echoes.
 
 # %%
 constraints = mr2.operators.ConstraintsOp(bounds=((0.3, 1.8), (0.015, 0.23)))
@@ -160,11 +150,13 @@ def objective_factory(observations: torch.Tensor, weight: torch.Tensor) -> mr2.o
     data_term = mr2.operators.functionals.MSE(observations) @ constrained_model
     # Each MSE acts on one unconstrained parameter map; | adds the two scalars.
     regularizer = weight * (mr2.operators.functionals.MSE() | mr2.operators.functionals.MSE())
+    # Scaling by the number of voxels keeps the gradient per voxel independent of batch size.
     return (0.5 * observations[0].numel()) * (data_term + regularizer)
 
 
 def initializer(observations: torch.Tensor, _weight: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Initialize from a log-linear fit to the first four echoes."""
+    # For a noise-free decay, log q = log M0 - t / T2: the slope gives T2, the intercept M0.
     times = echo_times[:4].reshape((-1,) + (1,) * (observations.ndim - 1))
     centered_times = times - times.mean()
     # This supplies a constant warm start; gradients come through the objective.
@@ -198,8 +190,17 @@ def lbfgs_parameters(observations: torch.Tensor) -> tuple[torch.Tensor, torch.Te
 
 
 # %% [markdown]
-# The forward pass runs L-BFGS. In the backward pass, `~mr2.operators.OptimizerOp` differentiates
-# the stationarity equation at the fitted solution $w^*=(u^*,v^*)$:
+# ### How the gradient passes through the fit
+#
+# The forward pass runs L-BFGS. We could differentiate each of its updates, but this
+# *unrolling* would store the graph of every iteration, and the gradient would depend
+# on how the optimizer reached its result.
+#
+# `~mr2.operators.OptimizerOp` instead uses *implicit differentiation*. At the fitted
+# solution $w^*=(u^*,v^*)$, the gradient of the objective is zero. If the echoes
+# change slightly, the solution has to move such that this remains true. This
+# condition alone determines the derivative of the solution, whichever optimizer
+# found it:
 #
 # $$H^Tz=\nabla_w L,\qquad
 # \nabla_{\widetilde y}L=-\left(
@@ -207,50 +208,43 @@ def lbfgs_parameters(observations: torch.Tensor) -> tuple[torch.Tensor, torch.Te
 # \qquad H=\nabla_w^2F(w^*,\widetilde y).$$
 #
 # $\nabla_w L$ tells us how the outer loss changes with the fitted variables.
-# Solving for $z$ accounts for how sensitive the optimum is to changes in the
-# objective. The mixed derivative then maps that sensitivity to the input echoes.
-# Autograd computes these derivatives from the same objective factory.
+# Solving with the Hessian $H$ accounts for the curvature of the objective: where
+# it is flat, the optimum moves easily and the fit is sensitive to its input. The
+# mixed derivative then maps this sensitivity to the echoes.
 #
-# `~mr2.operators.OptimizerOp` uses CG and Hessian-vector products for this backward solve.
-# The current implementation uses at most 50 CG iterations with absolute residual tolerance
-# $10^{-6}$, independently of the forward L-BFGS settings. Both solves must converge,
-# and the Hessian must be positive definite for CG. The derivative follows a local
-# stationary solution; it does not describe jumps between different minima.
+# The initial values do not appear in these equations. The CNN receives gradients
+# because its corrected echoes enter the objective, not because they provide a
+# starting guess.
 #
-# Unrolling would differentiate the optimizer updates and store their graph.
-# Here we differentiate the stationarity equation. MRtwo's L-BFGS function returns
-# detached results, so calling it directly does not give an unrolled derivative.
-# Initial values are also detached. The CNN receives gradients because its corrected
-# echoes enter the objective, rather than only providing an initialization.
+# ```{note}
+# The backward pass solves the linear system with CG and Hessian-vector products,
+# using its own stopping criteria. The result is only the gradient of the fit if
+# the forward solve has reached a stationary point and the Hessian there is
+# positive definite. It describes how this local solution moves, not jumps
+# between different minima.
+# ```
 
 # %% [markdown]
 # ## Estimate the parameters with dictionary matching
 #
-# `~mr2.operators.DifferentiableDictionaryMatchOp` first finds the dictionary signal
-# with the largest absolute normalized inner product. It estimates $M_0$ as a signal scaling
-# factor, then takes one Gauss-Newton step using precomputed signal derivatives.
-# We store 96 $T_2$ values covering the phantom range with some margin.
-# ``index_of_scaling_parameter=0`` identifies $M_0$ as the scaling parameter.
-# We therefore tabulate the signal shape at unit amplitude rather than building a
-# two-dimensional dictionary over both $M_0$ and $T_2$.
+# Dictionary matching replaces the iterative fit by a lookup. We tabulate the signal
+# for 96 $T_2$ values. `~mr2.operators.DifferentiableDictionaryMatchOp` finds the
+# entry with the largest absolute normalized inner product with the measured decay.
+# ``index_of_scaling_parameter=0`` marks $M_0$ as a scaling factor, so the dictionary
+# needs unit amplitude only and $M_0$ follows from a projection.
 #
-# At the selected $T_{2,k}$, the operator first estimates
-# $M_{0,k}=q(1,T_{2,k})^T\widetilde y/\|q(1,T_{2,k})\|_2^2$.
-# With $p_k=(M_{0,k},T_{2,k})$ and signal Jacobian $J_k$, it then solves the local
-# least-squares problem
+# A lookup alone returns grid values and has no derivative. The operator therefore
+# takes one Gauss-Newton step from the selected entry $p_k=(M_{0,k},T_{2,k})$,
+# using the signal Jacobian $J_k$ stored with the dictionary:
 #
 # $$(J_k^T J_k)\Delta p=J_k^T(\widetilde y-q(p_k)),
 #       \qquad p_{\mathrm{out}}=p_k+\Delta p.$$
 #
-# This refinement gives continuous parameter values rather than a grid index.
-# It does not enforce bounds, so a large update can also leave the dictionary range.
-# It uses one linear approximation around the selected signal, whereas L-BFGS
-# repeatedly reevaluates the nonlinear objective while updating the parameters.
-#
-# The dictionary lookup is discrete and has no derivative. Autograd differentiates
-# the refinement with the selected entry held fixed. This gives a local derivative
-# with respect to the corrected echoes, not a smooth derivative across changes in
-# the selected entry. One refinement step also need not reach a nonlinear minimum.
+# This gives continuous parameter values, and autograd can differentiate the step
+# with the selected entry held fixed. The derivative is therefore local: it does not
+# see that a different entry might be selected. Compared with L-BFGS, a single
+# linearized step is much cheaper, but it enforces no bounds and need not reach the
+# minimum of the nonlinear problem.
 
 # %%
 dictionary_match = mr2.operators.DifferentiableDictionaryMatchOp(signal_model, index_of_scaling_parameter=0)
@@ -262,8 +256,8 @@ dictionary_match.append(torch.ones_like(t2_grid), t2_grid)
 # %% [markdown]
 # ## Define the parameter loss
 #
-# We compare the fitted maps with their targets using MSE. Dividing by the widths
-# of the fitting ranges makes both errors dimensionless, so the units of $T_2$
+# We compare the fitted maps with their targets using MSE. Dividing the errors by
+# the widths of the fitting ranges makes them dimensionless, so the units of $T_2$
 # do not determine its weight relative to $M_0$.
 
 
@@ -286,12 +280,11 @@ def parameter_error(
 # The signal model expects the echo axis first; we move it to the channel position
 # for the CNN and move it back before fitting.
 #
-# We train separate copies of this network for the two estimators. Only the CNN
-# weights change. Parameter-only supervision can compensate for fitting bias,
-# so the corrected echoes need not equal the noise-free signals.
+# We train separate copies of this network for the two estimators. Because we only
+# supervise the maps, the CNN can also learn to compensate for a bias of the fit.
+# The corrected echoes need not equal the noise-free signals.
 
 # %%
-Estimator = Callable[[torch.Tensor], tuple[torch.Tensor, torch.Tensor]]
 with torch.random.fork_rng():
     torch.manual_seed(42)
     initial_cnn = torch.nn.Sequential(
@@ -310,11 +303,14 @@ with torch.no_grad():
 # Each batch passes through the CNN and then the parameter estimator. The loss
 # compares the fitted maps with the training targets. Calling ``backward`` sends
 # gradients through the estimator to the CNN; Adam then updates the CNN weights.
-# We shuffle the training phantoms and draw fresh noise each epoch.
+# We shuffle the training phantoms and draw fresh noise each epoch. Both runs start
+# from the same weights and see the same phantom order and noise.
 
 
 # %%
-def train(estimate: Estimator, epochs: int) -> tuple[torch.nn.Module, list[float]]:
+def train(
+    estimate: Callable[[torch.Tensor], tuple[torch.Tensor, torch.Tensor]], epochs: int, batch_size: int = 1
+) -> tuple[torch.nn.Module, list[float]]:
     """Train a copy of the CNN and record mean loss for each epoch."""
     cnn = deepcopy(initial_cnn)
     optimizer = torch.optim.Adam(cnn.parameters(), lr=1e-3)
@@ -338,22 +334,15 @@ def train(estimate: Estimator, epochs: int) -> tuple[torch.nn.Module, list[float
 
 
 # %% [markdown]
-# ## Train with L-BFGS
+# ## Train both CNNs
 #
-# We run 20 epochs through the nonlinear fitting layer. The backward pass uses
-# implicit differentiation. The objective, bounds and regularization stay fixed.
-# We use small images and a shallow CNN so the short CPU run includes enough
-# updates to learn spatial corrections to the echoes.
+# We train one CNN through each estimator for 20 epochs. The L-BFGS run takes most
+# of the time, because every update solves the nonlinear fit and then the linear
+# system of the backward pass. We use small images and a shallow CNN to keep this
+# short on a CPU.
 
 # %%
 lbfgs_cnn, lbfgs_losses = train(lbfgs_parameters, epochs=20)
-
-# %% [markdown]
-# ## Train with dictionary matching
-#
-# We train a fresh copy of the same CNN through the dictionary refinement.
-# We run 20 epochs here too. The dictionary stays fixed.
-# The two estimators have different forward and backward costs.
 
 # %%
 dictionary_cnn, dictionary_losses = train(dictionary_match, epochs=20)
@@ -361,9 +350,9 @@ dictionary_cnn, dictionary_losses = train(dictionary_match, epochs=20)
 # %% [markdown]
 # ## Plot the training loss
 #
-# Each point is the mean parameter loss over one training epoch. Fresh noise and
-# shuffled batches make individual epochs fluctuate; we look for a decrease over
-# the full run.
+# Each point is the mean parameter loss over one training epoch. Fresh noise makes
+# individual epochs fluctuate, in the same way for both runs. The decrease over the
+# full run shows that the gradients passing through each estimator are useful to the CNN.
 
 # %% tags=["hide-input"] mystnb={"code_prompt_show": "Show loss plotting code"}
 fig, axes = plt.subplots(1, 2, figsize=(10, 3.5), sharey=True, layout='constrained')
@@ -377,19 +366,20 @@ plt.show()
 # %% [markdown]
 # ## Compare validation examples
 #
-# After training, we apply both CNNs to the same noisy validation images.
-# We use the final weights directly. The validation targets enter only the metrics
-# and plots below. `~mr2.operators.functionals.L1Norm` with averaging gives mean
-# absolute error; `~mr2.operators.functionals.MSE` gives the normalized squared error.
+# We now fit the same noisy validation images with and without the CNN correction.
+# The difference between the two rows of each estimator shows what its CNN has
+# learned. `~mr2.operators.functionals.L1Norm` with averaging gives the mean absolute
+# error of the maps.
 #
-# The two estimators solve different fitting problems: L-BFGS includes a quadratic
+# ```{note}
+# The two estimators solve different fitting problems: L-BFGS includes bounds and a
 # regularizer, whereas dictionary matching uses a discrete search and one refinement
-# step. These phantoms therefore illustrate training through each estimator, rather
-# than establishing their relative performance on measured MRI data.
+# step. Compare each estimator with and without its CNN, not the two with each other.
+# ```
 
 # %%
-validation_predictions = {}
-validation_metrics = {}
+validation_t2_maps = {}
+print(f'{"":<18}{"M0 MAE (a.u.)":>15}{"T2 MAE (ms)":>14}')
 for name, cnn, estimate in (
     ('L-BFGS', lbfgs_cnn, lbfgs_parameters),
     ('Dictionary', dictionary_cnn, dictionary_match),
@@ -397,55 +387,31 @@ for name, cnn, estimate in (
     # Disable the CNN graph; L-BFGS still needs autograd inside its forward fit.
     with torch.no_grad():
         corrected = validation_data + cnn(validation_data.movedim(0, 1)).movedim(1, 0)
-    m0, t2 = (value.detach() for value in estimate(corrected))
-    validation_predictions[name] = (m0, t2)
-    validation_metrics[name] = {
-        'M0 MAE (a.u.)': mr2.operators.functionals.L1Norm(validation_m0, divide_by_n=True)(m0)[0].item(),
-        'T2 MAE (ms)': 1000 * mr2.operators.functionals.L1Norm(validation_t2, divide_by_n=True)(t2)[0].item(),
-        'normalized parameter error': parameter_error(m0, t2, validation_m0, validation_t2).item(),
-    }
-
-# %% tags=["hide-input"] mystnb={"code_prompt_show": "Show metric table code"}
-fig, axis = plt.subplots(figsize=(10, 1.4), layout='constrained')
-axis.set_axis_off()
-metric_rows = [
-    [
-        name,
-        f'{metrics["M0 MAE (a.u.)"]:.4f}',
-        f'{metrics["T2 MAE (ms)"]:.2f}',
-        f'{metrics["normalized parameter error"]:.5f}',
-    ]
-    for name, metrics in validation_metrics.items()
-]
-table = axis.table(
-    cellText=metric_rows,
-    colLabels=('Estimator', '$M_0$ MAE (a.u.)', '$T_2$ MAE (ms)', 'Normalized error'),
-    colWidths=(0.32, 0.23, 0.23, 0.22),
-    cellLoc='center',
-    loc='center',
-)
-table.auto_set_font_size(False)
-table.set_fontsize(10)
-table.scale(1, 1.6)
-plt.show()
+    for label, echoes in ((name, validation_data), (f'CNN + {name}', corrected)):
+        m0, t2 = (value.detach() for value in estimate(echoes))
+        (m0_error,) = mr2.operators.functionals.L1Norm(validation_m0, divide_by_n=True)(m0)
+        (t2_error,) = mr2.operators.functionals.L1Norm(validation_t2, divide_by_n=True)(t2)
+        print(f'{label:<18}{m0_error.item():>15.4f}{1000 * t2_error.item():>14.2f}')
+    validation_t2_maps[name] = t2
 
 # %% [markdown]
 # We show three validation phantoms with different tissue values. All $T_2$ maps use the
-# same color scale. The last two columns show the error of each trained estimator.
+# same color scale. The last two columns show the error of each estimator after the
+# CNN correction.
 
 # %% tags=["hide-input"] mystnb={"code_prompt_show": "Show validation plotting code"}
 fig, axes = plt.subplots(3, 5, figsize=(13, 8), layout='constrained')
 for row, index in enumerate((0, 3, 6)):
     maps = (
         validation_t2[index],
-        validation_predictions['L-BFGS'][1][index],
-        validation_predictions['Dictionary'][1][index],
-        validation_predictions['L-BFGS'][1][index] - validation_t2[index],
-        validation_predictions['Dictionary'][1][index] - validation_t2[index],
+        validation_t2_maps['L-BFGS'][index],
+        validation_t2_maps['Dictionary'][index],
+        validation_t2_maps['L-BFGS'][index] - validation_t2[index],
+        validation_t2_maps['Dictionary'][index] - validation_t2[index],
     )
     for column, (axis, image) in enumerate(zip(axes[row], maps, strict=True)):
         if column < 3:
-            t2_image = axis.imshow(1000 * image, vmin=35, vmax=180, cmap='viridis')
+            t2_image = axis.imshow(1000 * image, vmin=35, vmax=180, cmap=Colormap('navia').to_mpl())
         else:
             error_image = axis.imshow(1000 * image, vmin=-30, vmax=30, cmap='RdBu_r')
         axis.set_axis_off()
@@ -456,3 +422,14 @@ for axis, title in zip(
 fig.colorbar(t2_image, ax=list(axes[:, :3].flatten()), label='$T_2$ (ms)', shrink=0.6)
 fig.colorbar(error_image, ax=list(axes[:, 3:].flatten()), label='Error (ms)', shrink=0.6)
 plt.show()
+
+# %% [markdown]
+# ## Next steps
+#
+# Here the estimators fit echo images directly. As a next step, add an acquisition
+# model in front of the signal model so that the fit starts from k-space data, as in
+# <project:qmri_t1_mapping_with_grad_acq.ipynb>. You can also reduce ``max_iterations``
+# of the L-BFGS fit and see how an inaccurate forward solve affects training, or
+# change the regularization weight $\alpha$, which is an input of the operator and
+# could itself be learned. <project:qmri_cardiac_fingerprinting.ipynb> uses dictionary
+# matching on measured data.
