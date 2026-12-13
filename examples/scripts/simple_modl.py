@@ -68,9 +68,7 @@ train_truth, test_truth = truth[:8], truth[8:]
 mask = torch.zeros(1, 1, 1, size, 1, device=device)
 mask[..., ::4, :] = 1
 mask[..., size // 2 - 2 : size // 2 + 2, :] = 1
-sampling = mr2.operators.IdentityOp() * mask
-fourier = mr2.operators.FastFourierOp(dim=(-2, -1))
-acquisition = sampling @ fourier
+acquisition = mask * mr2.operators.FastFourierOp(dim=(-2, -1))
 (measured,) = acquisition(truth)
 train_data, test_data = measured[:8], measured[8:]
 (adjoint,) = acquisition.H(test_data)
@@ -92,10 +90,11 @@ print(f'Sampled phase-encoding lines: {int(mask.sum())}/{size}')
 # Larger weights pull the reconstruction toward the denoised image.
 #
 # We use a residual denoiser $D_\theta(x)=x+N_\theta(x)$ with a
-# `~mr2.nn.nets.BasicCNN`. Removing the singleton z axis gives the CNN input
-# shape ``(batch, 1, y, x)``. `~mr2.nn.ComplexAsChannel` splits the complex
-# channel into real and imaginary channels and converts the output back to
-# complex values. We restore z before data consistency.
+# `~mr2.nn.nets.BasicCNN`. Removing the singleton z axis gives complex images
+# of shape ``(batch, 1, y, x)``. `~mr2.nn.ComplexAsChannel` splits the complex
+# channel into real and imaginary channels, so the CNN sees ``(batch, 2, y, x)``,
+# and converts the output back to complex values. We restore z before data
+# consistency.
 #
 # The CNN and regularization weight are shared across iterations. Unshared
 # iterations would each have their own CNN and data-consistency module.
@@ -129,16 +128,17 @@ model = TinyMoDL().to(device)
 # %% [markdown]
 # ## Train the reconstruction network
 #
-# We minimize the complex MSE, $\operatorname{mean}|x-x_{\mathrm{true}}|^2$.
-# ``mse_loss`` averages over real and imaginary components, so we multiply
-# by two. Adam updates the CNN and regularization weight together.
+# We minimize the complex MSE, $\operatorname{mean}|x-x_{\mathrm{true}}|^2$,
+# using the `~mr2.operators.functionals.MSE` functional. Adam updates the CNN
+# and regularization weight together.
 
 # %%
+mse = mr2.operators.functionals.MSE(train_truth)
 optimizer = torch.optim.Adam(model.parameters(), lr=3e-3)
 for _ in range(400):
     optimizer.zero_grad()
     prediction = model(train_data, acquisition)
-    loss = 2 * functional.mse_loss(torch.view_as_real(prediction), torch.view_as_real(train_truth))
+    (loss,) = mse(prediction)
     loss.backward()
     optimizer.step()
 
@@ -160,15 +160,15 @@ for axis, image, title in zip(
     ['Reference magnitude', 'Adjoint magnitude', 'Unrolled magnitude'],
     strict=True,
 ):
-    axis.imshow(image[0, 0, 0].abs().numpy(), cmap='gray', vmin=0, vmax=1)
+    axis.imshow(image[0, 0, 0].abs().cpu().numpy(), cmap='gray', vmin=0, vmax=1)
     axis.set_title(title)
     axis.axis('off')
-errors = [(image.abs() - test_truth.abs()).abs() for image in (adjoint, reconstruction)]
+errors = [(image.abs() - test_truth.abs()).abs()[0, 0, 0].cpu() for image in (adjoint, reconstruction)]
 error_max = max(error.max().item() for error in errors)
 axes[1, 0].axis('off')
 for axis, error in zip(axes[1, 1:], errors, strict=True):
-    plot = axis.imshow(error[0, 0, 0].numpy(), cmap='magma', vmin=0, vmax=error_max)
+    plot = axis.imshow(error.numpy(), cmap='magma', vmin=0, vmax=error_max)
     axis.set_title('Magnitude error')
     axis.axis('off')
-fig.colorbar(plot, ax=list(axes.ravel()), shrink=0.7, label='Absolute magnitude error')
+fig.colorbar(plot, ax=list(axes[1]), shrink=0.9, label='Absolute magnitude error')
 plt.show()
