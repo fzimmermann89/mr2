@@ -1,40 +1,51 @@
 # %% [markdown]
 # # MRI reconstruction with second-order total generalized variation (TGV)
 #
-# Total variation (TV) penalizes every change in intensity. On a smooth ramp,
-# it can turn a gradual slope into a series of flat steps. This effect is
-# called staircasing. Second-order total generalized variation (TGV)
-# [[Knoll et al. 2011](https://doi.org/10.1002/mrm.22595)] allows a locally
-# constant slope while still penalizing noise.
+# Total variation (TV) penalizes every change in intensity. In regions where
+# the signal varies smoothly, TV can produce flat patches separated by abrupt
+# steps. This effect is called staircasing. Second-order total generalized
+# variation (TGV) [[Knoll et al. 2011](https://doi.org/10.1002/mrm.22595)]
+# allows a locally constant slope while still penalizing noise.
 #
-# We compare TV and TGV on the same noisy, fully sampled single-coil data.
-# Full sampling lets us study staircasing without aliasing. This example
-# runs on CPU and requires no data download.
+# We compare TV and TGV on a proton-density-weighted knee scan acquired at
+# 72 mT. We use the [i3M A4IM dataset](https://doi.org/10.5281/zenodo.20700288)
+# by Borreguero, Fernández-García and Alonso (CC BY 4.0).
+# This CPU example downloads a 24 MB subject archive on the first run.
 
 # %% [markdown]
-# ## Simulate a ramp and a sharp edge
+# ## Load a measured knee slice
 #
-# The intensity inside an ellipse increases from left to right. A bright disk
-# interrupts the ramp. We add complex Gaussian noise in k-space and apply the
-# adjoint of the orthonormal Fourier transform to obtain the noisy image.
+# We select the left knee of the first participant. The scan is a fully sampled
+# single-coil Cartesian volume. We use the acquired data with their original
+# noise and sampling pattern.
 
 # %%
 import mr2
 import torch
+from mr2.phantoms import a4im_lowfield
 
-# %% tags=["hide-cell"] mystnb={"code_prompt_show": "Show phantom setup"}
-size = 96
-y, x = torch.meshgrid(torch.linspace(-1, 1, size), torch.linspace(-1, 1, size), indexing='ij')
-support = (x / 0.88) ** 2 + (y / 0.8) ** 2 < 1
-disk = (x - 0.28) ** 2 + y**2 < 0.18**2
-reference = (0.5 + 0.4 * x) * support + 0.28 * disk
+# %% tags=["hide-cell"] mystnb={"code_prompt_show": "Show download details"}
+path = a4im_lowfield.download_i3m(subjects=1)
 
 # %%
+dataset = a4im_lowfield.I3MDataset(path / 'Subject 1', acquisition='pdw')
+kdata = dataset[0]  # Left knee
+
+# %% [markdown]
+# The inverse Fourier transform along $k_z$ separates the slices while
+# keeping the two in-plane directions in k-space. We select the central
+# slice and apply the 2D adjoint to obtain the unregularized image.
+# We scale both the data and the image by the same intensity percentile
+# so that the regularization weights refer to normalized intensities.
+
+# %%
+(slices,) = mr2.operators.FastFourierOp(dim=(-3,)).H(kdata.data)
+data = slices[0, 0, slices.shape[-3] // 2]
 fourier = mr2.operators.FastFourierOp(dim=(-2, -1))
-(clean,) = fourier(reference.to(torch.complex64))
-torch.manual_seed(8)
-data = clean + 0.08 * torch.randn_like(clean)
 (noisy,) = fourier.H(data)
+scale = noisy.abs().quantile(0.995)
+data = data / scale
+noisy = noisy / scale
 
 # %% [markdown]
 # ## Start with isotropic TV
@@ -61,7 +72,7 @@ data = clean + 0.08 * torch.randn_like(clean)
 # %%
 gradient = mr2.operators.FiniteDifferenceOp(dim=(-2, -1), mode='forward')
 fidelity = 0.5 * mr2.operators.functionals.L2NormSquared(target=data)
-first_order = mr2.operators.functionals.L21Norm(group_dim=0, weight=0.08)
+first_order = mr2.operators.functionals.L21Norm(group_dim=0, weight=0.045)
 (tv,) = mr2.algorithms.optimizers.pdhg(
     f=fidelity | first_order,
     g=None,
@@ -109,7 +120,7 @@ operator = mr2.operators.LinearOperatorMatrix(
         (zero, symmetric),
     )
 )
-second_order = mr2.operators.functionals.L21Norm(group_dim=(0, 1), weight=0.16)
+second_order = mr2.operators.functionals.L21Norm(group_dim=(0, 1), weight=0.09)
 
 # %% [markdown]
 # We start with the same noisy image and a zero field. We keep the first
@@ -136,45 +147,33 @@ tgv, _ = mr2.algorithms.optimizers.pdhg(
 )
 
 # %% [markdown]
-# ## Inspect a line through the disk
+# ## Compare the reconstructions
 #
-# The dashed line marks the row used for the profiles. The images show
-# magnitude, while the profiles use the real component because
-# the simulated reference has zero phase. The relative errors include both
-# real and imaginary components over the entire image.
+# The top row shows the full slice. The bottom row enlarges the area marked
+# in the first image. We display all six magnitude images on the same scale.
 
-# %% tags=["hide-input"] mystnb={"code_prompt_show": "Show images and line profile code"}
+# %% tags=["hide-input"] mystnb={"code_prompt_show": "Show plotting code"}
 import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
 
-images = {'Reference': reference, 'Noisy': noisy, 'TV': tv, 'TGV': tgv}
-fig, axes = plt.subplots(1, 4, figsize=(11, 3), layout='constrained')
-row = size // 2
-for axis, (label, image) in zip(axes, images.items(), strict=True):
-    error = torch.linalg.vector_norm(image - reference) / torch.linalg.vector_norm(reference)
-    axis.imshow(image.abs(), cmap='gray', vmin=0, vmax=1)
-    axis.set_title(label if label == 'Reference' else f'{label}\nRelative error {error:.3f}')
-    axis.set_axis_off()
-axes[0].axhline(row, color='tab:orange', linestyle='--')
-plt.show()
-
-fig, axes = plt.subplots(1, 2, figsize=(10, 3), layout='constrained')
-for axis, limits, title in zip(axes, ((0, size - 1), (12, 45)), ('Central row', 'Detail of the ramp'), strict=True):
-    axis.plot(reference[row], 'k--', label='Reference')
-    axis.plot(tv[row].real, label='TV')
-    axis.plot(tgv[row].real, label='TGV')
-    axis.set(xlabel='Column', xlim=limits, title=title)
-axes[0].set_ylabel('Real component')
-axes[0].legend()
-axes[1].set_ylim(0.15, 0.55)
+fig, axes = plt.subplots(2, 3, figsize=(10, 5), layout='constrained')
+for column, image, title in zip(axes.T, (noisy, tv, tgv), ('Inverse FFT', 'TV', 'TGV'), strict=True):
+    column[0].set_title(title)
+    for axis, view in zip(column, (image, image[30:78, 60:124]), strict=True):
+        axis.imshow(view.abs(), cmap='gray', vmin=0, vmax=1, interpolation='nearest')
+        axis.set_axis_off()
+axes[0, 0].add_patch(Rectangle((59.5, 29.5), 64, 48, edgecolor='orange', fill=False))
 plt.show()
 
 # %% [markdown]
-# In the enlarged profile, TV produces short plateaus separated by jumps.
-# TGV follows the slope more smoothly. The whole-image errors are close
-# after 500 iterations. They include the flat background and depend on
-# the iteration count, so they tell us little about staircasing on the ramp.
+# Look at the bright region on the right of the crop. Both reconstructions
+# reduce the grain visible in the inverse FFT. TV leaves small patches of
+# nearly uniform intensity, while TGV gives a smoother transition. Now
+# compare the thin dark lines near the center. Smoothing can also obscure
+# detail. Without a noise-free reference, we cannot tell which reconstruction
+# better preserves the underlying signal.
 #
 # ### Next steps
 #
-# Try reducing the weight on $Ev$. As it becomes cheaper for $v$ to follow
-# the image gradient, how much noise returns to the ramp?
+# Reduce the weight on $Ev$ and run the TGV reconstruction again. As the
+# field becomes freer to follow the image gradient, where does noise reappear?
