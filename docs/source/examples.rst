@@ -36,8 +36,8 @@ The motion and B0 examples add corrections to the acquisition model; read
 :doc:`operators` before adapting them. Most examples here download raw
 acquisitions and run iterative solvers, which cost more than a single adjoint
 reconstruction.
-The locally low-rank example reconstructs eight echoes jointly from different
-sets of phase-encoding lines.
+The locally low-rank example reconstructs four brain contrasts jointly from
+accelerated 47 mT acquisitions in the OSI² ONE dataset.
 
 .. toctree::
    :maxdepth: 1
