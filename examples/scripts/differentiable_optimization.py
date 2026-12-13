@@ -31,15 +31,11 @@ from collections.abc import Callable
 from copy import deepcopy
 from functools import partial
 
-import matplotlib.pyplot as plt
 import mr2
 import torch
-from cmap import Colormap
 
-# Double precision keeps the L-BFGS line search and the backward solve accurate.
-dtype = torch.float64
 image_size = mr2.data.SpatialDimension(z=1, y=32, x=32)
-echo_times = torch.linspace(0.01, 0.15, 8, dtype=dtype)
+echo_times = torch.linspace(0.01, 0.15, 8)
 signal_model = mr2.operators.models.MonoExponentialDecay(echo_times)
 
 # %% [markdown]
@@ -55,7 +51,7 @@ signal_model = mr2.operators.models.MonoExponentialDecay(echo_times)
 # We work with echo images here, without simulating a k-space acquisition.
 
 
-# %% tags=["hide-input"] mystnb={"code_prompt_show": "Show phantom generation code"}
+# %% tags=["hide-cell"] mystnb={"code_prompt_show": "Show phantom generation details"}
 def make_phantoms(count: int, seed: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Generate clean echoes and parameter maps with overlapping random ellipses."""
     rng = torch.Generator().manual_seed(seed)
@@ -78,7 +74,7 @@ def make_phantoms(count: int, seed: int) -> tuple[torch.Tensor, torch.Tensor, to
             t2[mask] = 0.035 + 0.145 * torch.rand((), generator=rng).item()
         m0_maps.append(m0)
         t2_maps.append(t2)
-    m0, t2 = torch.stack(m0_maps).to(dtype), torch.stack(t2_maps).to(dtype)
+    m0, t2 = torch.stack(m0_maps), torch.stack(t2_maps)
     # One model evaluation produces every echo for every voxel in the batch.
     (echoes,) = signal_model(m0, t2)  # (echo, phantom, y, x)
     return echoes, m0, t2
@@ -86,8 +82,8 @@ def make_phantoms(count: int, seed: int) -> tuple[torch.Tensor, torch.Tensor, to
 
 def add_noise(echoes: torch.Tensor, rng: torch.Generator) -> torch.Tensor:
     """Add Gaussian noise with a separate standard deviation for each phantom."""
-    sigma = 0.015 + 0.03 * torch.rand((1, echoes.shape[1], 1, 1), generator=rng, dtype=dtype)
-    return echoes + sigma * torch.randn(echoes.shape, generator=rng, dtype=dtype)
+    sigma = 0.015 + 0.03 * torch.rand((1, echoes.shape[1], 1, 1), generator=rng)
+    return echoes + sigma * torch.randn(echoes.shape, generator=rng)
 
 
 # %%
@@ -100,6 +96,9 @@ validation_data = add_noise(validation_echoes, torch.Generator().manual_seed(20)
 # second row. We use the same color scales for all four phantoms.
 
 # %% tags=["hide-input"] mystnb={"code_prompt_show": "Show phantom plotting code"}
+import matplotlib.pyplot as plt
+from cmap import Colormap
+
 fig, axes = plt.subplots(2, 4, figsize=(10, 5), layout='constrained')
 for index in range(4):
     m0_image = axes[0, index].imshow(train_m0[index], vmin=0.55, vmax=1.4, cmap='gray')
@@ -141,7 +140,7 @@ plt.show()
 # %%
 constraints = mr2.operators.ConstraintsOp(bounds=((0.3, 1.8), (0.015, 0.23)))
 constrained_model = signal_model @ constraints
-alpha = torch.tensor(1.25e-4, dtype=dtype)
+alpha = torch.tensor(1.25e-4)
 
 
 def objective_factory(observations: torch.Tensor, weight: torch.Tensor) -> mr2.operators.FunctionalType:
@@ -154,6 +153,7 @@ def objective_factory(observations: torch.Tensor, weight: torch.Tensor) -> mr2.o
     return (0.5 * observations[0].numel()) * (data_term + regularizer)
 
 
+# %% tags=["hide-cell"] mystnb={"code_prompt_show": "Show initializer details"}
 def initializer(observations: torch.Tensor, _weight: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Initialize from a log-linear fit to the first four echoes."""
     # For a noise-free decay, log q = log M0 - t / T2: the slope gives T2, the intercept M0.
@@ -168,6 +168,7 @@ def initializer(observations: torch.Tensor, _weight: torch.Tensor) -> tuple[torc
     return u, v
 
 
+# %%
 fit = mr2.operators.OptimizerOp(
     objective_factory,
     initializer,
@@ -248,7 +249,7 @@ def lbfgs_parameters(observations: torch.Tensor) -> tuple[torch.Tensor, torch.Te
 
 # %%
 dictionary_match = mr2.operators.DifferentiableDictionaryMatchOp(signal_model, index_of_scaling_parameter=0)
-t2_grid = torch.linspace(0.025, 0.22, 96, dtype=dtype)
+t2_grid = torch.linspace(0.025, 0.22, 96)
 # append computes dictionary signals and their derivatives once, before training.
 dictionary_match.append(torch.ones_like(t2_grid), t2_grid)
 
@@ -291,7 +292,7 @@ with torch.random.fork_rng():
         torch.nn.Conv2d(8, 16, 3, padding=1),
         torch.nn.ReLU(),
         torch.nn.Conv2d(16, 8, 3, padding=1),
-    ).double()
+    )
 with torch.no_grad():
     for parameter in initial_cnn[-1].parameters():
         parameter.zero_()
