@@ -149,7 +149,7 @@ plt.show()
 # inputs. We call operators as ``op(x)`` and unpack their tuple outputs.
 
 # %%
-constraints = mr2.operators.ConstraintsOp(bounds=((0.3, 1.8), (0.015, 0.23))).double()
+constraints = mr2.operators.ConstraintsOp(bounds=((0.3, 1.8), (0.015, 0.23)))
 constrained_model = signal_model @ constraints
 alpha = torch.tensor(1.25e-4, dtype=dtype)
 
@@ -170,7 +170,7 @@ def initializer(observations: torch.Tensor, _weight: torch.Tensor) -> tuple[torc
     # This supplies a constant warm start; gradients come through the objective.
     log_signal = observations[:4].detach().clamp_min(1e-3).log()
     slope = (centered_times * log_signal).sum(0) / centered_times.square().sum()
-    t2 = (-slope).clamp_min(1 / 0.21).reciprocal().clamp(0.025, 0.21)
+    t2 = (-slope).clamp(1 / 0.21, 1 / 0.025).reciprocal()
     m0 = (log_signal.mean(0) + times.mean() / t2).exp().clamp(0.35, 1.75)
     u, v = constraints.inverse(m0, t2)
     return u, v
@@ -198,7 +198,7 @@ def lbfgs_parameters(observations: torch.Tensor) -> tuple[torch.Tensor, torch.Te
 
 
 # %% [markdown]
-# The forward pass runs L-BFGS. In the backward pass, `OptimizerOp` differentiates
+# The forward pass runs L-BFGS. In the backward pass, `~mr2.operators.OptimizerOp` differentiates
 # the stationarity equation at the fitted solution $w^*=(u^*,v^*)$:
 #
 # $$H^Tz=\nabla_w L,\qquad
@@ -211,8 +211,8 @@ def lbfgs_parameters(observations: torch.Tensor) -> tuple[torch.Tensor, torch.Te
 # objective. The mixed derivative then maps that sensitivity to the input echoes.
 # Autograd computes these derivatives from the same objective factory.
 #
-# `OptimizerOp` uses CG and Hessian-vector products for this backward solve. The current
-# implementation uses at most 50 CG iterations with absolute residual tolerance
+# `~mr2.operators.OptimizerOp` uses CG and Hessian-vector products for this backward solve.
+# The current implementation uses at most 50 CG iterations with absolute residual tolerance
 # $10^{-6}$, independently of the forward L-BFGS settings. Both solves must converge,
 # and the Hessian must be positive definite for CG. The derivative follows a local
 # stationary solution; it does not describe jumps between different minima.
@@ -227,7 +227,7 @@ def lbfgs_parameters(observations: torch.Tensor) -> tuple[torch.Tensor, torch.Te
 # ## Estimate the parameters with dictionary matching
 #
 # `~mr2.operators.DifferentiableDictionaryMatchOp` first finds the dictionary signal
-# with the largest normalized correlation. It estimates $M_0$ as a signal scaling
+# with the largest absolute normalized inner product. It estimates $M_0$ as a signal scaling
 # factor, then takes one Gauss-Newton step using precomputed signal derivatives.
 # We store 96 $T_2$ values covering the phantom range with some margin.
 # ``index_of_scaling_parameter=0`` identifies $M_0$ as the scaling parameter.
@@ -253,20 +253,10 @@ def lbfgs_parameters(observations: torch.Tensor) -> tuple[torch.Tensor, torch.Te
 # the selected entry. One refinement step also need not reach a nonlinear minimum.
 
 # %%
-dictionary_match = mr2.operators.DifferentiableDictionaryMatchOp[torch.Tensor, torch.Tensor](
-    signal_model, index_of_scaling_parameter=0, batch_size=4096
-)
+dictionary_match = mr2.operators.DifferentiableDictionaryMatchOp(signal_model, index_of_scaling_parameter=0)
 t2_grid = torch.linspace(0.025, 0.22, 96, dtype=dtype)
 # append computes dictionary signals and their derivatives once, before training.
 dictionary_match.append(torch.ones_like(t2_grid), t2_grid)
-
-
-def dictionary_parameters(observations: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Match and refine the corrected echoes without compilation startup time."""
-    # The search kernel is normally compiled. Eager execution suits this short CPU run.
-    with torch.compiler.set_stance('force_eager'):
-        m0, t2 = dictionary_match(observations)
-    return m0, t2
 
 
 # %% [markdown]
@@ -281,9 +271,10 @@ def dictionary_parameters(observations: torch.Tensor) -> tuple[torch.Tensor, tor
 def parameter_error(
     m0: torch.Tensor, t2: torch.Tensor, target_m0: torch.Tensor, target_t2: torch.Tensor
 ) -> torch.Tensor:
-    """Normalize squared errors by the widths of the fitting ranges."""
-    (m0_error,) = mr2.operators.functionals.MSE(target_m0, weight=1 / 1.5)(m0)
-    (t2_error,) = mr2.operators.functionals.MSE(target_t2, weight=1 / 0.215)(t2)
+    """Normalize errors by the widths of the fitting ranges, then average their squares."""
+    # The weight multiplies the difference before squaring. The widths are those of the bounds.
+    (m0_error,) = mr2.operators.functionals.MSE(target_m0, weight=1 / (1.8 - 0.3))(m0)
+    (t2_error,) = mr2.operators.functionals.MSE(target_t2, weight=1 / (0.23 - 0.015))(t2)
     return m0_error + t2_error
 
 
@@ -365,7 +356,7 @@ lbfgs_cnn, lbfgs_losses = train(lbfgs_parameters, epochs=20)
 # The two estimators have different forward and backward costs.
 
 # %%
-dictionary_cnn, dictionary_losses = train(dictionary_parameters, epochs=20)
+dictionary_cnn, dictionary_losses = train(dictionary_match, epochs=20)
 
 # %% [markdown]
 # ## Plot the training loss
@@ -401,7 +392,7 @@ validation_predictions = {}
 validation_metrics = {}
 for name, cnn, estimate in (
     ('L-BFGS', lbfgs_cnn, lbfgs_parameters),
-    ('Dictionary', dictionary_cnn, dictionary_parameters),
+    ('Dictionary', dictionary_cnn, dictionary_match),
 ):
     # Disable the CNN graph; L-BFGS still needs autograd inside its forward fit.
     with torch.no_grad():
