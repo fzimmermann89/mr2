@@ -144,7 +144,7 @@ class LowRankReconstruction(DirectReconstruction):
         initial = self._iterative_initial_value(acquisition, kdata.data)
         fidelity = 0.5 * L2NormSquared(target=kdata.data)
         weight = initial.real.new_tensor(self.regularization_weight)
-        penalty = NuclearNorm(weight=weight, sum_batch=True).to(initial.device)
+        penalty = NuclearNorm(weight=weight).to(initial.device)
         (image,) = pdhg(
             f=fidelity | penalty,
             g=None,

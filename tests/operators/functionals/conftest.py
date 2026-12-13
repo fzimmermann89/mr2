@@ -65,10 +65,6 @@ def make_functional(functional: type[Functional], **kwargs: Unpack[FunctionalArg
     """Construct a shared test functional with its supported reduction axes."""
     if functional is functionals.L21Norm:
         return cast(Functional, functionals.L21Norm(group_dim=-1, **kwargs))
-    if functional is functionals.NuclearNorm:
-        # Matrix axes are fixed; the shared dim parameter applies to the other norms.
-        kwargs.pop('dim', None)
-        return functional(**kwargs)
     return functional(**kwargs)
 
 
