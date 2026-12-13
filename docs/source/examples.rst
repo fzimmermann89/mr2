@@ -36,6 +36,8 @@ The motion and B0 examples add corrections to the acquisition model; read
 :doc:`operators` before adapting them. Most examples here download raw
 acquisitions and run iterative solvers, which cost more than a single adjoint
 reconstruction.
+The total generalized variation (TGV) example compares TV and TGV on a
+fully sampled 72 mT knee scan from the i3M A4IM dataset.
 The locally low-rank example reconstructs four brain contrasts jointly from
 accelerated 47 mT acquisitions in the OSI² ONE dataset.
 
@@ -46,6 +48,7 @@ accelerated 47 mT acquisitions in the OSI² ONE dataset.
    _notebooks/iterative_sense_reconstruction_with_regularization
    _notebooks/pgd_wavelet_reconstruction
    _notebooks/tv_minimization_reconstruction_pdhg
+   _notebooks/tgv_reconstruction
    _notebooks/locally_low_rank_reconstruction
    _notebooks/motion_corrected_reconstruction
    _notebooks/b0_correction
