@@ -1,9 +1,11 @@
 """Tests for Einsum Operator."""
 
 from collections.abc import Sequence
+from unittest.mock import patch
 
 import pytest
 import torch
+from einops import einsum
 from mr2.operators.EinsumOp import EinsumOp
 from mr2.utils import RandomGenerator
 
@@ -92,6 +94,30 @@ def test_einsum_op_mixed_dtypes(
     torch.testing.assert_close(op(x)[0], matrix.to(expected_dtype) @ x.to(expected_dtype))
     torch.testing.assert_close(op.H(y)[0], matrix.to(expected_dtype).mH @ y.to(expected_dtype))
     assert op.matrix.dtype == matrix_dtype
+
+
+def test_einsum_op_outer_product() -> None:
+    """Only the adjoint of an outer product contracts a shared index."""
+    rng = RandomGenerator(seed=0)
+    matrix = rng.float32_tensor(size=(4,))
+    x = rng.complex64_tensor(size=(3,))
+    op = EinsumOp(matrix, 'row, col -> row col')
+    with patch('mr2.operators.EinsumOp.einsum', wraps=einsum) as contraction:
+        (y,) = op(x)
+        assert contraction.call_args.args[0] is matrix
+    torch.testing.assert_close(y, matrix[:, None] * x)
+    torch.testing.assert_close(op.H(y)[0], matrix.to(y.dtype) @ y)
+
+
+def test_einsum_op_autocast() -> None:
+    """Autocast can handle mixed real operands directly."""
+    matrix = torch.ones(4, 3, dtype=torch.bfloat16)
+    x = torch.ones(3)
+    op = EinsumOp(matrix)
+    with torch.autocast('cpu'), patch('mr2.operators.EinsumOp.einsum', wraps=einsum) as contraction:
+        (y,) = op(x)
+        assert contraction.call_args.args[0] is matrix
+        torch.testing.assert_close(y, matrix @ x)
 
 
 def test_einsum_op_real_matrix_complex_vectors() -> None:

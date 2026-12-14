@@ -9,13 +9,30 @@ from mr2.operators.LinearOperator import LinearOperator
 from mr2.utils.typing import HasTensorData
 
 
+def _autocast_enabled(device: torch.device) -> bool:
+    """Check autocast on the operand device, including PyTorch 2.3."""
+    if hasattr(torch, 'get_autocast_dtype'):
+        return torch.is_autocast_enabled(device.type)
+    return torch.is_autocast_cpu_enabled() if device.type == 'cpu' else torch.is_autocast_enabled()
+
+
+def _einsum(matrix: torch.Tensor, x: torch.Tensor, pattern: str, contracts: bool) -> torch.Tensor:
+    """Only matrix contractions need matching dtypes. Leave eligible casts to autocast."""
+    if contracts and matrix.dtype != x.dtype:
+        autocast_dtypes = (torch.float16, torch.bfloat16, torch.float32)
+        if not (matrix.dtype in autocast_dtypes and x.dtype in autocast_dtypes and _autocast_enabled(x.device)):
+            dtype = torch.promote_types(matrix.dtype, x.dtype)
+            matrix, x = matrix.to(dtype), x.to(dtype)
+    return einsum(matrix, x, pattern)
+
+
 class EinsumOp(LinearOperator):
     r"""A Linear Operator that implements sum products in Einstein notation.
 
     Implements :math:`A_{\mathrm{indices}_A}*x^{\mathrm{indices}_x} = y_{\mathrm{indices}_y}`
     with Einstein summation rules over the :math:`indices`, see `torch.einsum` or `einops.einsum`
     for more information. Note, that the indices must be space separated (einops convention).
-    Both forward and adjoint promote the matrix and input to a common dtype using `torch.promote_types`.
+    Contractions over shared indices promote mixed dtypes using `torch.promote_types` unless autocast handles them.
 
     It can be used to implement tensor contractions, such as for example, different versions of
     matrix-vector or matrix-matrix products of the form `A @ x`, depending on the chosen einsum rules and
@@ -60,6 +77,11 @@ class EinsumOp(LinearOperator):
         # swapping the input and output indices gets the adjoint rule
         self._adjoint_pattern = f'{indices_matrix},{indices_output}->{indices_input}'
         self._forward_pattern = einsum_rule
+        matrix_set = set(indices_matrix.split())
+        input_set = set(indices_input.split())
+        output_set = set(indices_output.split())
+        self._forward_contracts = bool((matrix_set & input_set) - output_set)
+        self._adjoint_contracts = bool((matrix_set & output_set) - input_set)
         self.matrix = matrix
 
     def __call__(self, x: torch.Tensor | HasTensorData) -> tuple[torch.Tensor]:
@@ -85,9 +107,7 @@ class EinsumOp(LinearOperator):
             Prefer calling the instance of the EinsumOp operator as ``operator(x)`` over
             directly calling this method. See this PyTorch `discussion <https://discuss.pytorch.org/t/is-model-forward-x-the-same-as-model-call-x/33460/3>`_.
         """
-        dtype = torch.promote_types(self.matrix.dtype, x.dtype)
-        y = einsum(self.matrix.to(dtype), x.to(dtype), self._forward_pattern)
-        return (y,)
+        return (_einsum(self.matrix, x, self._forward_pattern, self._forward_contracts),)
 
     def adjoint(self, y: torch.Tensor) -> tuple[torch.Tensor]:
         """Multiplication of input with the adjoint of :math:`A`.
@@ -101,6 +121,4 @@ class EinsumOp(LinearOperator):
         -------
             Result of the adjoint sum-product operation.
         """
-        dtype = torch.promote_types(self.matrix.dtype, y.dtype)
-        x = einsum(self.matrix.to(dtype).conj(), y.to(dtype), self._adjoint_pattern)
-        return (x,)
+        return (_einsum(self.matrix.conj(), y, self._adjoint_pattern, self._adjoint_contracts),)
