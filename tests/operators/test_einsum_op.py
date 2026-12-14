@@ -1,6 +1,7 @@
 """Tests for Einsum Operator."""
 
 from collections.abc import Sequence
+from importlib import import_module
 from unittest.mock import patch
 
 import pytest
@@ -102,7 +103,7 @@ def test_einsum_op_outer_product() -> None:
     matrix = rng.float32_tensor(size=(4,))
     x = rng.complex64_tensor(size=(3,))
     op = EinsumOp(matrix, 'row, col -> row col')
-    with patch('mr2.operators.EinsumOp.einsum', wraps=einsum) as contraction:
+    with patch.object(import_module('mr2.operators.EinsumOp'), 'einsum', wraps=einsum) as contraction:
         (y,) = op(x)
         assert contraction.call_args.args[0] is matrix
     torch.testing.assert_close(y, matrix[:, None] * x)
