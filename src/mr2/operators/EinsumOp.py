@@ -9,30 +9,13 @@ from mr2.operators.LinearOperator import LinearOperator
 from mr2.utils.typing import HasTensorData
 
 
-def _autocast_enabled(device: torch.device) -> bool:
-    """Check autocast on the operand device, including PyTorch 2.3."""
-    if hasattr(torch, 'get_autocast_dtype'):
-        return torch.is_autocast_enabled(device.type)
-    return torch.is_autocast_cpu_enabled() if device.type == 'cpu' else torch.is_autocast_enabled()
-
-
-def _einsum(matrix: torch.Tensor, x: torch.Tensor, pattern: str, contracts: bool) -> torch.Tensor:
-    """Only matrix contractions need matching dtypes. Leave eligible casts to autocast."""
-    if contracts and matrix.dtype != x.dtype:
-        autocast_dtypes = (torch.float16, torch.bfloat16, torch.float32)
-        if not (matrix.dtype in autocast_dtypes and x.dtype in autocast_dtypes and _autocast_enabled(x.device)):
-            dtype = torch.promote_types(matrix.dtype, x.dtype)
-            matrix, x = matrix.to(dtype), x.to(dtype)
-    return einsum(matrix, x, pattern)
-
-
 class EinsumOp(LinearOperator):
     r"""A Linear Operator that implements sum products in Einstein notation.
 
     Implements :math:`A_{\mathrm{indices}_A}*x^{\mathrm{indices}_x} = y_{\mathrm{indices}_y}`
     with Einstein summation rules over the :math:`indices`, see `torch.einsum` or `einops.einsum`
     for more information. Note, that the indices must be space separated (einops convention).
-    Contractions over shared indices promote mixed dtypes using `torch.promote_types` unless autocast handles them.
+    Contractions over shared indices promote mixed dtypes using `torch.promote_types`.
 
     It can be used to implement tensor contractions, such as for example, different versions of
     matrix-vector or matrix-matrix products of the form `A @ x`, depending on the chosen einsum rules and
@@ -107,7 +90,11 @@ class EinsumOp(LinearOperator):
             Prefer calling the instance of the EinsumOp operator as ``operator(x)`` over
             directly calling this method. See this PyTorch `discussion <https://discuss.pytorch.org/t/is-model-forward-x-the-same-as-model-call-x/33460/3>`_.
         """
-        return (_einsum(self.matrix, x, self._forward_pattern, self._forward_contracts),)
+        matrix = self.matrix
+        if self._forward_contracts and matrix.dtype != x.dtype:
+            dtype = torch.promote_types(matrix.dtype, x.dtype)
+            matrix, x = matrix.to(dtype), x.to(dtype)
+        return (einsum(matrix, x, self._forward_pattern),)
 
     def adjoint(self, y: torch.Tensor) -> tuple[torch.Tensor]:
         """Multiplication of input with the adjoint of :math:`A`.
@@ -121,4 +108,8 @@ class EinsumOp(LinearOperator):
         -------
             Result of the adjoint sum-product operation.
         """
-        return (_einsum(self.matrix.conj(), y, self._adjoint_pattern, self._adjoint_contracts),)
+        matrix = self.matrix
+        if self._adjoint_contracts and matrix.dtype != y.dtype:
+            dtype = torch.promote_types(matrix.dtype, y.dtype)
+            matrix, y = matrix.to(dtype), y.to(dtype)
+        return (einsum(matrix.conj(), y, self._adjoint_pattern),)

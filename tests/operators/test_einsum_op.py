@@ -109,17 +109,6 @@ def test_einsum_op_outer_product() -> None:
     torch.testing.assert_close(op.H(y)[0], matrix.to(y.dtype) @ y)
 
 
-def test_einsum_op_autocast() -> None:
-    """Autocast can handle mixed real operands directly."""
-    matrix = torch.ones(4, 3, dtype=torch.bfloat16)
-    x = torch.ones(3)
-    op = EinsumOp(matrix)
-    with torch.autocast('cpu'), patch('mr2.operators.EinsumOp.einsum', wraps=einsum) as contraction:
-        (y,) = op(x)
-        assert contraction.call_args.args[0] is matrix
-        torch.testing.assert_close(y, matrix @ x)
-
-
 def test_einsum_op_real_matrix_complex_vectors() -> None:
     """A real matrix acts as a complex-linear operator on complex vectors."""
     rng = RandomGenerator(seed=0)
