@@ -15,7 +15,7 @@ class EinsumOp(LinearOperator):
     Implements :math:`A_{\mathrm{indices}_A}*x^{\mathrm{indices}_x} = y_{\mathrm{indices}_y}`
     with Einstein summation rules over the :math:`indices`, see `torch.einsum` or `einops.einsum`
     for more information. Note, that the indices must be space separated (einops convention).
-
+    Contractions over shared indices promote mixed dtypes using `torch.promote_types`.
 
     It can be used to implement tensor contractions, such as for example, different versions of
     matrix-vector or matrix-matrix products of the form `A @ x`, depending on the chosen einsum rules and
@@ -60,6 +60,11 @@ class EinsumOp(LinearOperator):
         # swapping the input and output indices gets the adjoint rule
         self._adjoint_pattern = f'{indices_matrix},{indices_output}->{indices_input}'
         self._forward_pattern = einsum_rule
+        matrix_set = set(indices_matrix.split())
+        input_set = set(indices_input.split())
+        output_set = set(indices_output.split())
+        self._forward_contracts = bool((matrix_set & input_set) - output_set)
+        self._adjoint_contracts = bool((matrix_set & output_set) - input_set)
         self.matrix = matrix
 
     def __call__(self, x: torch.Tensor | HasTensorData) -> tuple[torch.Tensor]:
@@ -85,8 +90,11 @@ class EinsumOp(LinearOperator):
             Prefer calling the instance of the EinsumOp operator as ``operator(x)`` over
             directly calling this method. See this PyTorch `discussion <https://discuss.pytorch.org/t/is-model-forward-x-the-same-as-model-call-x/33460/3>`_.
         """
-        y = einsum(self.matrix, x, self._forward_pattern)
-        return (y,)
+        matrix = self.matrix
+        if self._forward_contracts and matrix.dtype != x.dtype:
+            dtype = torch.promote_types(matrix.dtype, x.dtype)
+            matrix, x = matrix.to(dtype), x.to(dtype)
+        return (einsum(matrix, x, self._forward_pattern),)
 
     def adjoint(self, y: torch.Tensor) -> tuple[torch.Tensor]:
         """Multiplication of input with the adjoint of :math:`A`.
@@ -100,5 +108,8 @@ class EinsumOp(LinearOperator):
         -------
             Result of the adjoint sum-product operation.
         """
-        x = einsum(self.matrix.conj(), y, self._adjoint_pattern)
-        return (x,)
+        matrix = self.matrix
+        if self._adjoint_contracts and matrix.dtype != y.dtype:
+            dtype = torch.promote_types(matrix.dtype, y.dtype)
+            matrix, y = matrix.to(dtype), y.to(dtype)
+        return (einsum(matrix.conj(), y, self._adjoint_pattern),)
