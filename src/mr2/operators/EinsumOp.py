@@ -15,7 +15,7 @@ class EinsumOp(LinearOperator):
     Implements :math:`A_{\mathrm{indices}_A}*x^{\mathrm{indices}_x} = y_{\mathrm{indices}_y}`
     with Einstein summation rules over the :math:`indices`, see `torch.einsum` or `einops.einsum`
     for more information. Note, that the indices must be space separated (einops convention).
-
+    Both forward and adjoint promote the matrix and input to a common dtype using `torch.promote_types`.
 
     It can be used to implement tensor contractions, such as for example, different versions of
     matrix-vector or matrix-matrix products of the form `A @ x`, depending on the chosen einsum rules and
@@ -85,7 +85,8 @@ class EinsumOp(LinearOperator):
             Prefer calling the instance of the EinsumOp operator as ``operator(x)`` over
             directly calling this method. See this PyTorch `discussion <https://discuss.pytorch.org/t/is-model-forward-x-the-same-as-model-call-x/33460/3>`_.
         """
-        y = einsum(self.matrix, x, self._forward_pattern)
+        dtype = torch.promote_types(self.matrix.dtype, x.dtype)
+        y = einsum(self.matrix.to(dtype), x.to(dtype), self._forward_pattern)
         return (y,)
 
     def adjoint(self, y: torch.Tensor) -> tuple[torch.Tensor]:
@@ -100,5 +101,6 @@ class EinsumOp(LinearOperator):
         -------
             Result of the adjoint sum-product operation.
         """
-        x = einsum(self.matrix.conj(), y, self._adjoint_pattern)
+        dtype = torch.promote_types(self.matrix.dtype, y.dtype)
+        x = einsum(self.matrix.to(dtype).conj(), y.to(dtype), self._adjoint_pattern)
         return (x,)

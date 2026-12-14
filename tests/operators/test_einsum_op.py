@@ -72,6 +72,39 @@ def test_einsum_op_forward_mode_autodiff(
 
 
 @pytest.mark.parametrize(
+    ('matrix_dtype', 'input_dtype', 'expected_dtype'),
+    [
+        (torch.float32, torch.complex64, torch.complex64),
+        (torch.complex64, torch.float32, torch.complex64),
+        (torch.float64, torch.complex64, torch.complex128),
+    ],
+)
+def test_einsum_op_mixed_dtypes(
+    matrix_dtype: torch.dtype, input_dtype: torch.dtype, expected_dtype: torch.dtype
+) -> None:
+    """Forward and adjoint match matrix products in the promoted dtype."""
+    rng = RandomGenerator(seed=0)
+    matrix = rng.rand_tensor(size=(4, 3), dtype=matrix_dtype)
+    x = rng.rand_tensor(size=(3,), dtype=input_dtype)
+    y = rng.rand_tensor(size=(4,), dtype=input_dtype)
+    op = EinsumOp(matrix)
+
+    torch.testing.assert_close(op(x)[0], matrix.to(expected_dtype) @ x.to(expected_dtype))
+    torch.testing.assert_close(op.H(y)[0], matrix.to(expected_dtype).mH @ y.to(expected_dtype))
+    assert op.matrix.dtype == matrix_dtype
+
+
+def test_einsum_op_real_matrix_complex_vectors() -> None:
+    """A real matrix acts as a complex-linear operator on complex vectors."""
+    rng = RandomGenerator(seed=0)
+    op = EinsumOp(rng.float32_tensor(size=(4, 3)))
+    x = rng.complex64_tensor(size=(5, 3))
+    y = rng.complex64_tensor(size=(5, 4))
+    dotproduct_adjointness_test(op, x, y)
+    gradient_of_linear_operator_test(op, x, y)
+
+
+@pytest.mark.parametrize(
     'rule',
     [
         'no -> coma',  # missing comma
