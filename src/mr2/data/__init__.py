@@ -2,6 +2,7 @@
 
 from mr2.data import bart, enums, traj_calculators, acq_filters
 from mr2.data.AcqInfo import AcqIdx, AcqInfo
+from mr2.data.bruker import read_bruker
 from mr2.data.CsmData import CsmData
 from mr2.data.Dataclass import Dataclass, InconsistentDeviceError
 from mr2.data.DcfData import DcfData
@@ -14,6 +15,7 @@ from mr2.data.KNoise import KNoise
 from mr2.data.KTrajectory import KTrajectory
 from mr2.data.Rotation import Rotation
 from mr2.data.SpatialDimension import SpatialDimension
+from mr2.data.twix import read_twix
 
 __all__ = [
     'AcqIdx',
@@ -35,5 +37,7 @@ __all__ = [
     'acq_filters',
     'bart',
     'enums',
+    'read_bruker',
+    'read_twix',
     'traj_calculators',
 ]

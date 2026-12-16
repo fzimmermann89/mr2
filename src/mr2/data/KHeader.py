@@ -5,7 +5,6 @@ import datetime as dt
 import warnings
 from collections.abc import Mapping
 from dataclasses import field
-from typing import TYPE_CHECKING
 
 import ismrmrd.xsd.ismrmrdschema.ismrmrd as ismrmrdschema
 import torch
@@ -15,8 +14,10 @@ from mr2.data import enums
 from mr2.data.AcqInfo import AcqInfo
 from mr2.data.Dataclass import Dataclass
 from mr2.data.EncodingLimits import EncodingLimits, Limits
+from mr2.data.KTrajectory import KTrajectory
 from mr2.data.SpatialDimension import SpatialDimension
 from mr2.data.traj_calculators.KTrajectoryCalculator import KTrajectoryCalculator
+from mr2.data.traj_calculators.KTrajectoryIsmrmrd import KTrajectoryIsmrmrd
 from mr2.utils.unit_conversion import (
     deg_to_rad,
     lamor_frequency_to_magnetic_field,
@@ -26,10 +27,6 @@ from mr2.utils.unit_conversion import (
     rad_to_deg,
     s_to_ms,
 )
-
-if TYPE_CHECKING:
-    # avoid circular imports by importing only when type checking
-    from mr2.data.traj_calculators.KTrajectoryCalculator import KTrajectoryCalculator
 
 UNKNOWN = 'unknown'
 
@@ -58,8 +55,8 @@ class KHeader(Dataclass):
     acq_info: AcqInfo = field(default_factory=AcqInfo)
     """Information of the acquisitions (i.e. readout lines)."""
 
-    trajectory: KTrajectoryCalculator | None = None
-    """Function to calculate the k-space trajectory."""
+    trajectory: KTrajectoryCalculator | KTrajectoryIsmrmrd | KTrajectory | None = None
+    """Trajectory or source used to construct the k-space coordinates."""
 
     lamor_frequency_proton: float | None = None
     """Lamor frequency of hydrogen nuclei [Hz]."""

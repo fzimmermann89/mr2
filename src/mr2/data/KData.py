@@ -42,6 +42,7 @@ from mr2.data.bart import (
     to_bart_layout,
     write_bart,
 )
+from mr2.data.bruker import decode_scan, is_bruker_scan
 from mr2.data.Dataclass import Dataclass
 from mr2.data.EncodingLimits import EncodingLimits
 from mr2.data.enums import AcqFlags, BartDimension
@@ -53,6 +54,7 @@ from mr2.data.SpatialDimension import SpatialDimension
 from mr2.data.traj_calculators.KTrajectoryCalculator import KTrajectoryCalculator
 from mr2.data.traj_calculators.KTrajectoryIsmrmrd import KTrajectoryIsmrmrd
 from mr2.data.traj_calculators.KTrajectorySunflowerGoldenRpe import KTrajectorySunflowerGoldenRpe
+from mr2.data.twix import is_twix_file, read_twix
 from mr2.utils.filters import gaussian_window, hann_window, radial_hann_window
 from mr2.utils.reshape import normalize_index, normalize_indices
 from mr2.utils.summarize import summarize_object
@@ -184,39 +186,80 @@ class KData(Dataclass):
         dataset_idx: int = -1,
         acquisition_filter_criterion: Callable[[ismrmrd.Acquisition], bool] | None = is_image_acquisition,
         *,
-        file_format: Literal['mr2', 'ismrmrd-hdf5', 'ismrmrd-stream'] | None = None,
+        file_format: Literal['mr2', 'ismrmrd-hdf5', 'ismrmrd-stream', 'twix', 'bruker'] | None = None,
     ) -> Self:
-        """Load k-space data from an MR2 or ISMRMRD file.
+        """Load k-space data from MR2, ISMRMRD, Siemens Twix or Bruker ParaVision.
 
-        Detect the format from the file contents. File-like inputs default to HDF5;
-        pass ``file_format='ismrmrd-stream'`` for binary streams such as sys.stdin.buffer.
-        MR2 files restore the saved KData; the remaining options apply to ISMRMRD input.
+        Detect the format from the file contents or scan directory. File-like inputs default to HDF5.
+        Pass ``file_format='ismrmrd-stream'`` for binary streams such as sys.stdin.buffer.
+        MR2 files restore the saved KData. Twix and Bruker require filesystem paths.
 
         Parameters
         ----------
         filename
-            path or binary file-like object
+            File path, Bruker scan directory or binary file-like object.
         trajectory
-            Trajectory source for ISMRMRD input. MR2 files contain their own trajectory.
+            Required for Twix and ISMRMRD. Bruker defaults to its stored trajectory,
+            normalized to the encoding matrix before filtering. An explicit calculator
+            or KTrajectory bypasses the Bruker trajectory file.
+            MR2 files contain their own trajectory.
             A KTrajectory should have shape `(acquisitions 1 1 1 k0)` and match the selected acquisitions,
             with discarded readout samples already removed.
         header_overwrites
             dictionary of key-value pairs to overwrite the header
         dataset_idx
-            index of the dataset or serialized measurement to load; defaults to the last
+            Index of the dataset or measurement, including Twix RAID entries. Defaults to the last.
+            Bruker scan paths select a single scan and accept only 0 or -1.
         acquisition_filter_criterion
             function which returns True if an acquisition should be included in KData, or None to disable filtering
         file_format
-            Explicit input format. If None, detect path formats and assume HDF5 for file-like inputs.
+            Override detection with ``'mr2'``, ``'ismrmrd-hdf5'``, ``'ismrmrd-stream'``, ``'twix'`` or ``'bruker'``.
         """
+        path = Path(filename) if isinstance(filename, (str, PathLike)) else None
+        if path is not None and not path.exists():
+            raise FileNotFoundError(path)
         if file_format is None:
-            if isinstance(filename, (str, PathLike)) and not h5py.is_hdf5(filename):
-                file_format = 'ismrmrd-stream'
+            if path is not None and not h5py.is_hdf5(path):
+                if is_bruker_scan(path):
+                    file_format = 'bruker'
+                elif is_twix_file(path):
+                    file_format = 'twix'
+                elif path.is_dir():
+                    raise ValueError(
+                        f'Expected a Bruker scan directory with acqp, method and fid or rawdata.job0: {path}'
+                    )
+                else:
+                    file_format = 'ismrmrd-stream'
             else:
                 file_format = 'mr2' if cls._is_mr2_file(filename) else 'ismrmrd-hdf5'
+        header_defaults: dict[str, object] = {}
         match file_format:
             case 'mr2':
                 return super().from_file(filename)
+            case 'twix' if path is not None:
+                if trajectory is None or isinstance(trajectory, KTrajectoryIsmrmrd):
+                    raise ValueError('Twix input requires a trajectory calculator or a KTrajectory.')
+                header, acquisitions = read_twix(path, measurement=dataset_idx)
+            case 'bruker' if path is not None:
+                if dataset_idx not in (0, -1):
+                    raise IndexError('A Bruker scan path selects a single dataset.')
+                if trajectory is None:
+                    trajectory = KTrajectoryIsmrmrd(normalize=True)
+                if isinstance(trajectory, KTrajectoryIsmrmrd):
+                    matrix = (header_overwrites or {}).get('encoding_matrix')
+                    header, acquisitions = decode_scan(
+                        path,
+                        source='stored',
+                        normalize=trajectory.normalize,
+                        encoding_matrix=matrix.zyx[::-1] if isinstance(matrix, SpatialDimension) else None,
+                    )
+                    # Preserve the source in the header without normalizing the filtered subset again.
+                    header_defaults['trajectory'] = trajectory
+                    trajectory = KTrajectoryIsmrmrd()
+                else:
+                    header, acquisitions = decode_scan(path, source='external')
+            case 'twix' | 'bruker':
+                raise TypeError(f'{file_format} input requires a filesystem path.')
             case 'ismrmrd-hdf5' | 'ismrmrd-stream':
                 if trajectory is None:
                     raise ValueError('A trajectory source is required for ISMRMRD input.')
@@ -233,6 +276,14 @@ class KData(Dataclass):
                 )
             case _:
                 raise ValueError(f'Unknown file_format {file_format!r}')
+        return cls.from_ismrmrd(
+            header,
+            acquisitions,
+            trajectory,
+            header_overwrites,
+            acquisition_filter_criterion,
+            header_defaults=header_defaults,
+        )
 
     @classmethod
     def _from_ismrmrd_hdf5(
@@ -476,46 +527,31 @@ class KData(Dataclass):
                 trajectory = trajectory[keep]
             acquisitions = [acquisitions[i] for i in keep]
 
-        if ismrmrd_header.acquisitionSystemInformation is not None and isinstance(
-            ismrmrd_header.acquisitionSystemInformation.systemVendor, str
-        ):
-            match ismrmrd_header.acquisitionSystemInformation.systemVendor.lower():
-                case 'siemens':
-                    convert_time_stamp = convert_time_stamp_from_siemens  # 2.5ms time steps
-                case 'osi2':
-                    convert_time_stamp = convert_time_stamp_from_osi2  # 1ms time steps
-                case str(vendor):
-                    warnings.warn(
-                        f'Unknown vendor {vendor}. '
-                        'Assuming Siemens time stamp format. If this is wrong, consider opening an Issue.',
-                        stacklevel=1,
-                    )
-                    convert_time_stamp = convert_time_stamp_from_siemens  # 2.5ms time steps
-        else:
-            warnings.warn('No vendor information found. Assuming Siemens time stamp format.', stacklevel=1)
-            convert_time_stamp = convert_time_stamp_from_siemens
-
+        system = ismrmrd_header.acquisitionSystemInformation
+        vendor = system.systemVendor.lower() if system and system.systemVendor else ''
+        convert_time_stamp = convert_time_stamp_from_osi2 if vendor == 'osi2' else convert_time_stamp_from_siemens
         acq_info, (k0_center, discard_pre) = AcqInfo.from_ismrmrd_acquisitions(
             acquisitions,
             additional_fields=('center_sample', 'discard_pre'),
             convert_time_stamp=convert_time_stamp,
         )
 
-        if len(torch.unique(acq_info.idx.user5)) > 1:
-            warnings.warn(
-                'The Siemens to ismrmrd converter currently (ab)uses '
-                'the user 5 indices for storing the kspace center line number.\n'
-                'User 5 indices will be ignored',
-                stacklevel=1,
-            )
+        # The time base only matters when the scanner supplied timestamps.
+        if vendor not in ('siemens', 'osi2'):
+            phys = acq_info.physiology_time_stamps
+            if any(
+                t.any() for t in (acq_info.acquisition_time_stamp, phys.timestamp0, phys.timestamp1, phys.timestamp2)
+            ):
+                reason = f'Unknown vendor {vendor}' if vendor else 'No vendor information found'
+                warnings.warn(f'{reason}. Assuming Siemens time stamp format.', stacklevel=1)
 
-        if len(torch.unique(acq_info.idx.user6)) > 1:
-            warnings.warn(
-                'The Siemens to ismrmrd converter currently (ab)uses '
-                'the user 6 indices for storing the kspace center partition number.\n'
-                'User 6 indices will be ignored',
-                stacklevel=1,
-            )
+        for index, values, dimension in ((5, acq_info.idx.user5, 'line'), (6, acq_info.idx.user6, 'partition')):
+            if values.unique().numel() > 1:
+                warnings.warn(
+                    f'The Siemens converter stores the k-space center {dimension} in user {index}. '
+                    f'User {index} indices will be ignored.',
+                    stacklevel=1,
+                )
 
         data = torch.stack(
             [
