@@ -201,17 +201,17 @@ class SliceProjectionOp(LinearOperator):
             right = test_values[(cdf > 0.99).int().argmax()]
             return int(max(left.abs().item(), right.abs().item())) + 1
 
-        def _at_least_width_1(slice_profile: TensorFunction) -> bool:
-            test_values = torch.linspace(-0.5, 0.5, 100, device=device)
-            return bool((slice_profile(test_values) > 1e-6).all().item())
-
-        if not np.vectorize(_at_least_width_1)(slice_profile_array).all():
+        test_values = torch.linspace(-0.5, 0.5, 100, device=device)
+        if not all((profile(test_values) > 1e-6).all().item() for profile in slice_profile_array.flat):
             raise ValueError(
                 'The slice profile must have a width of at least 1 voxel,'
-                ' i.e. the profile should be greater then 1e-6 in (-0.5, 0.5)'
+                ' i.e. the profile should be greater than 1e-6 in (-0.5, 0.5)'
             )
 
-        widths = np.broadcast_to(np.vectorize(_find_width)(slice_profile_array), batch_shape).ravel()
+        profile_widths = np.array([_find_width(profile) for profile in slice_profile_array.flat]).reshape(
+            slice_profile_array.shape
+        )
+        widths = np.broadcast_to(profile_widths, batch_shape).ravel()
         slice_profile_array = np.broadcast_to(slice_profile_array, batch_shape).ravel()
 
         matrix = SliceProjectionOp.join_matrices(
