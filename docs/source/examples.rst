@@ -38,9 +38,8 @@ acquisitions and run iterative solvers, which cost more than a single adjoint
 reconstruction.
 The total generalized variation (TGV) example compares TV and TGV on a
 fully sampled 72 mT knee scan from the i3M A4IM dataset.
-The Gaussian splat and locally low-rank examples share the 288 MB OSI² ONE
-brain dataset at 47 mT. The first fits a single undersampled slice and the
-second reconstructs four accelerated contrasts jointly.
+The locally low-rank example reconstructs four brain contrasts jointly from
+accelerated 47 mT acquisitions in the OSI² ONE dataset.
 
 .. toctree::
    :maxdepth: 1
@@ -50,7 +49,6 @@ second reconstructs four accelerated contrasts jointly.
    _notebooks/pgd_wavelet_reconstruction
    _notebooks/tv_minimization_reconstruction_pdhg
    _notebooks/tgv_reconstruction
-   _notebooks/gaussian_splat_reconstruction
    _notebooks/locally_low_rank_reconstruction
    _notebooks/motion_corrected_reconstruction
    _notebooks/b0_correction
@@ -83,6 +81,9 @@ simulate echoes and trains a CNN through L-BFGS fitting and dictionary
 matching on CPU.
 The ConvDecoder example fits an untrained network to a single undersampled
 acquisition, without a training dataset.
+The Gaussian splat example uses autograd to fit the positions, widths and
+complex intensities of overlapping Gaussians to measured k-space data.
+It shares the 288 MB OSI² ONE download with the locally low-rank example.
 The MoDL example trains a small unrolled network with conjugate-gradient
 data consistency on simulated BrainWeb images.
 
@@ -91,4 +92,5 @@ data consistency on simulated BrainWeb images.
 
    _notebooks/differentiable_optimization
    _notebooks/conv_decoder_reconstruction
+   _notebooks/gaussian_splat_reconstruction
    _notebooks/simple_modl
