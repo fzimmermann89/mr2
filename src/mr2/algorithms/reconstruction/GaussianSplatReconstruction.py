@@ -132,7 +132,9 @@ class GaussianSplatReconstruction(DirectReconstruction):
         centers -= centers.new_tensor(shape)[:, None] // 2
 
         if self.n_gaussians == 1:
-            return centers, torch.full_like(centers, prod(shape) ** (1 / ndim))
+            # Span the field of view with four standard deviations so non-DC frequencies still carry signal.
+            widths = (centers.new_tensor(shape) / 4).clamp_min(1)
+            return centers, widths[:, None].expand_as(centers)
 
         # Exclude the center itself from its three nearest neighbors.
         distances = torch.cdist(centers.mT, centers.mT)

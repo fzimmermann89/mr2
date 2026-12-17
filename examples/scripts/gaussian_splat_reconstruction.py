@@ -111,14 +111,40 @@ scan = KData(header=KHeader(matrix, matrix, fov, fov), traj=traj, data=slice_ksp
 scan = scan.to('cuda' if torch.cuda.is_available() else 'cpu')
 
 # %% [markdown]
-# The reconstruction takes a `~mr2.data.KData` object and returns an image as `~mr2.data.IData`.
-# `n_gaussians` fixes the number of Gaussians and `max_iterations` sets the
-# number of Adam steps. Set `analytic=True` to use the analytic model on a
-# separable trajectory. The default is the sampled model.
+# How much of the head can we describe with just a few Gaussians?
+# We fit each model independently to the same `~mr2.data.KData`.
+# `n_gaussians` fixes the number of Gaussians and `max_iterations` sets
+# the number of Adam steps. Calling the reconstruction returns an `~mr2.data.IData` object.
 
 # %%
 from mr2.algorithms.reconstruction import DirectReconstruction, GaussianSplatReconstruction
 
+fits: dict[int, torch.Tensor] = {}
+for n in (1, 3, 16):
+    reconstruction = GaussianSplatReconstruction(scan, n_gaussians=n, max_iterations=100, seed=42)
+    fits[n] = reconstruction(scan).data.abs().squeeze().cpu()
+
+# %% tags=["hide-input"] mystnb={"code_prompt_show": "Show small fits"}
+vmax = reference.quantile(0.999).item()
+fig, axes = plt.subplots(1, 4, figsize=(10, 3), layout='constrained')
+for ax, image, title in zip(
+    axes,
+    (fits[1], fits[3], fits[16], reference),
+    ('1 Gaussian', '3 Gaussians', '16 Gaussians', 'Reference'),
+    strict=True,
+):
+    ax.imshow(image.rot90().numpy(), cmap='gray', vmin=0, vmax=vmax)
+    ax.set_title(title)
+    ax.axis('off')
+plt.show()
+
+# %% [markdown]
+# One Gaussian gives a broad oval. With more Gaussians, the fit can capture
+# variations within the head. We now use 2,048 Gaussians and compare the two
+# forward models. On a separable trajectory, `analytic=True` switches from
+# the default sampled model to the analytic Fourier transform.
+
+# %%
 reconstruction = GaussianSplatReconstruction(scan, n_gaussians=2048, max_iterations=100, analytic=True, seed=42)
 result = reconstruction(scan)
 
@@ -148,7 +174,6 @@ images = {
     'Sampled': sampled_image,
     'Analytic': result.data,
 }
-vmax = reference.quantile(0.999).item()
 fig, axes = plt.subplots(1, 4, figsize=(11, 3.6), layout='constrained')
 for axis, (name, data) in zip(axes, {**images, 'Reference': reference}.items(), strict=True):
     image = data.abs().squeeze().cpu()
@@ -159,32 +184,37 @@ for axis, (name, data) in zip(axes, {**images, 'Reference': reference}.items(), 
 plt.show()
 
 # %% [markdown]
-# ## Watch the fit and build up the image
+# ## More iterations or more Gaussians?
 #
-# On the left, Adam updates all 2,048 Gaussians together. On the right, we
-# add the final Gaussians in order of decreasing absolute integrated intensity.
+# On the left we follow one fit with 2,048 Gaussians. On the right each
+# image comes from a separate fit with 100 Adam steps. Even with one Gaussian,
+# the optimizer can move and resize it to match the measured signal.
+# We reuse the fits above and run the sampled reconstruction for the remaining counts.
+
+# %%
+counts = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048]
+fits[2048] = sampled_image.abs().squeeze().cpu()
+for n in counts:
+    if n not in fits:
+        reconstruction = GaussianSplatReconstruction(scan, n_gaussians=n, max_iterations=100, seed=42)
+        fits[n] = reconstruction(scan).data.abs().squeeze().cpu()
 
 # %% tags=["hide-input"] mystnb={"code_prompt_show": "Show animation code"}
 from matplotlib.animation import ArtistAnimation
 
-order = coefficients.abs().flatten().argsort(descending=True)
-fig, axes = plt.subplots(1, 2, figsize=(7, 4.3), facecolor='black')
-fig.subplots_adjust(0, 0, 1, 0.9, wspace=0.02)
+fig, axes = plt.subplots(1, 2, figsize=(7, 4.6), facecolor='black')
+fig.subplots_adjust(0, 0, 1, 0.84, wspace=0.02)
 frames = []
-for i in range(1, 26):
-    fraction = (i / 25) ** 2
-    step = 1 + round((len(history) - 1) * fraction)
-    count = round(len(order) * fraction)
-    idx = order[:count]
-    (partial,) = render(coefficients[..., idx], centers[..., idx], widths[..., idx])
+for i, n in enumerate(counts, start=1):
+    step = 1 + round((len(history) - 1) * (i / len(counts)) ** 2)
+    current = history[step - 1].abs().squeeze().cpu()
+    labels = (f'2,048 Gaussians\nAdam step {step}', f'100 Adam steps\n{n:,} Gaussian' + ('s' if n > 1 else ''))
     frame = []
-    for ax, image, label in zip(
-        axes, (history[step - 1], partial), (f'Adam step {step}', f'{count:,} Gaussians'), strict=True
-    ):
+    for ax, image, label in zip(axes, (current, fits[n]), labels, strict=True):
         ax.axis('off')
-        frame.append(ax.imshow(image.abs().squeeze().rot90().cpu().numpy(), cmap='gray', vmin=0, vmax=vmax))
+        frame.append(ax.imshow(image.rot90().numpy(), cmap='gray', vmin=0, vmax=vmax))
         frame.append(ax.text(0.5, 1.03, label, transform=ax.transAxes, ha='center', color='white'))
     frames.append(frame)
 plt.close(fig)
 plt.rcParams['animation.html'] = 'jshtml'
-ArtistAnimation(fig, frames, interval=180)
+ArtistAnimation(fig, frames, interval=300)
