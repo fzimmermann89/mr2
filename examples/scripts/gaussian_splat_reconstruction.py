@@ -116,7 +116,7 @@ reference = DirectReconstruction(ref_scan)(ref_scan).data.abs().squeeze().cpu()
 
 # %%
 fits: dict[int, torch.Tensor] = {}
-for n in (1, 3, 16):
+for n in (1, 8, 64):
     reconstruction = GaussianSplatReconstruction(scan, n_gaussians=n, max_iterations=60, learning_rate=0.1, seed=42)
     fits[n] = reconstruction(scan).data.abs().squeeze().cpu()
 
@@ -125,8 +125,8 @@ vmax = reference.quantile(0.999).item()
 fig, axes = plt.subplots(1, 4, figsize=(10, 3.5), layout='constrained')
 for ax, image, title in zip(
     axes,
-    (fits[1], fits[3], fits[16], reference),
-    ('1 Gaussian', '3 Gaussians', '16 Gaussians', 'Reference'),
+    (fits[1], fits[8], fits[64], reference),
+    ('1 Gaussian', '8 Gaussians', '64 Gaussians', 'Reference'),
     strict=True,
 ):
     ax.imshow(image.rot90().numpy(), cmap='gray', vmin=0, vmax=vmax)
