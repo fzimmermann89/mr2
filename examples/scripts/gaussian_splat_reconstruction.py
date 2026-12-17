@@ -93,8 +93,6 @@ path = a4im_lowfield.download_ibt()
 dataset = a4im_lowfield.IBTDataset(path, acquisition='t1w', individual_averages=True)
 repeats = dataset[0][:, 1:2].remove_readout_os()
 scan = repeats[:1]
-if torch.cuda.is_available():
-    scan = scan.cuda()
 
 # %% [markdown]
 # We fit the first repetition. For a lower-noise reference, we align the
@@ -107,8 +105,8 @@ from mr2.algorithms.reconstruction import DirectReconstruction, GaussianSplatRec
 others = repeats.data[1:]
 phase = (others * others[:1].conj()).sum(dim=(-5, -4, -3, -2, -1), keepdim=True).angle()
 average = (others * torch.exp(-1j * phase)).mean(dim=0, keepdim=True)
-ref_scan = KData(header=scan.header, traj=scan.traj, data=average.to(scan.data.device))
-reference = DirectReconstruction(ref_scan)(ref_scan).data.abs().squeeze().cpu()
+ref_scan = KData(header=scan.header, traj=scan.traj, data=average)
+reference = DirectReconstruction(ref_scan)(ref_scan).rss().squeeze()
 
 # %% [markdown]
 # How much of the head can a few Gaussians describe? We vary `n_gaussians`
@@ -118,7 +116,7 @@ reference = DirectReconstruction(ref_scan)(ref_scan).data.abs().squeeze().cpu()
 fits: dict[int, torch.Tensor] = {}
 for n in (1, 8, 64):
     reconstruction = GaussianSplatReconstruction(scan, n_gaussians=n, max_iterations=60, learning_rate=0.1, seed=42)
-    fits[n] = reconstruction(scan).data.abs().squeeze().cpu()
+    fits[n] = reconstruction(scan).rss().squeeze()
 
 # %% tags=["hide-input"] mystnb={"code_prompt_show": "Show plotting code"}
 vmax = reference.quantile(0.999).item()
@@ -135,10 +133,8 @@ for ax, image, title in zip(
 plt.show()
 
 # %% [markdown]
-# ## Single-repetition reconstruction
-#
-# We now fit 4,096 Gaussians with the default sampled model. The `callback`
-# saves the coil images after each Adam step for the animation below.
+# We extend the comparison to 4,096 Gaussians. For this last fit, we also
+# record the coil images after each Adam step using `callback`.
 
 # %%
 history: list[torch.Tensor] = []
@@ -150,9 +146,55 @@ sampled = GaussianSplatReconstruction(
     seed=42,
     callback=lambda step: history.append(step['solution'][0]),
 )
-sampled_image = sampled(scan)
+fits[4096] = sampled(scan).rss().squeeze()
+
+# %% tags=["hide-input"] mystnb={"code_prompt_show": "Show additional fits and animation code"}
+from matplotlib.animation import ArtistAnimation
+
+counts = [1, 2, 3, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096]
+for n in counts:
+    if n not in fits:
+        reconstruction = GaussianSplatReconstruction(scan, n_gaussians=n, max_iterations=60, learning_rate=0.1, seed=42)
+        fits[n] = reconstruction(scan).rss().squeeze()
+
+
+def animate(images: list[tuple[str, torch.Tensor]], interval: int) -> ArtistAnimation:
+    """Display labeled reconstructions on the same intensity scale."""
+    fig, ax = plt.subplots(figsize=(4, 5.6), facecolor='black')
+    fig.subplots_adjust(0, 0, 1, 0.93)
+    ax.axis('off')
+    frames = []
+    for label, image in images:
+        frame = ax.imshow(image.rot90().numpy(), cmap='gray', vmin=0, vmax=vmax)
+        title = ax.text(0.5, 1.02, label, transform=ax.transAxes, ha='center', color='white')
+        frames.append([frame, title])
+    plt.close(fig)
+    return ArtistAnimation(fig, frames, interval=interval)
+
+
+plt.rcParams['animation.html'] = 'jshtml'
+animate([('1 Gaussian' if n == 1 else f'{n:,} Gaussians', fits[n]) for n in counts], interval=450)
 
 # %% [markdown]
+# ## Fitting 4,096 Gaussians
+#
+# Here we follow a single fit. Adam updates the centers, widths and complex
+# coefficients together. We combine the intermediate coil images with Walsh
+# maps just as we do for the final image.
+
+# %% tags=["hide-input"] mystnb={"code_prompt_show": "Show fitting animation code"}
+from mr2.algorithms.csm import walsh
+
+progress = []
+for step in (1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60):
+    coils = history[step - 1]
+    image = (walsh(coils, smoothing_width=5).conj() * coils).sum(dim=-4).abs().squeeze()
+    progress.append((f'Adam step {step}', image))
+animate(progress, interval=300)
+
+# %% [markdown]
+# ## Single-repetition reconstruction
+#
 # For separable trajectories, `analytic=True` selects the analytic model.
 # The same seed gives both fits the same initial centers.
 
@@ -161,9 +203,9 @@ analytic = GaussianSplatReconstruction(
     scan, n_gaussians=4096, max_iterations=60, learning_rate=0.1, seed=42, analytic=True
 )
 images = {
-    'Direct': DirectReconstruction(scan)(scan).data,
-    'Sampled': sampled_image.data,
-    'Analytic': analytic(scan).data,
+    'Direct': DirectReconstruction(scan)(scan).rss().squeeze(),
+    'Sampled': fits[4096],
+    'Analytic': analytic(scan).rss().squeeze(),
 }
 
 # %% [markdown]
@@ -173,46 +215,9 @@ images = {
 
 # %% tags=["hide-input"] mystnb={"code_prompt_show": "Show comparison code"}
 fig, axes = plt.subplots(1, 4, figsize=(11, 4), layout='constrained')
-for axis, (name, data) in zip(axes, {**images, 'Reference': reference}.items(), strict=True):
-    image = data.abs().squeeze().cpu()
+for axis, (name, image) in zip(axes, {**images, 'Reference': reference}.items(), strict=True):
     axis.imshow(image.rot90().numpy(), cmap='gray', vmin=0, vmax=vmax)
     rmse = (image - reference).square().mean().sqrt()
     axis.set_title(f'{name}\nRMSE {rmse:.2f}' if name in images else 'Reference\n13 repetitions')
     axis.axis('off')
 plt.show()
-
-# %% [markdown]
-# ## More iterations or more Gaussians?
-#
-# The left panel follows one fit. Each frame on the right shows an
-# independent fit with a different number of Gaussians after 60 steps.
-
-# %%
-counts = [1, 2, 3, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096]
-fits[4096] = images['Sampled'].abs().squeeze().cpu()
-for n in counts:
-    if n not in fits:
-        reconstruction = GaussianSplatReconstruction(scan, n_gaussians=n, max_iterations=60, learning_rate=0.1, seed=42)
-        fits[n] = reconstruction(scan).data.abs().squeeze().cpu()
-
-# %% tags=["hide-input"] mystnb={"code_prompt_show": "Show animation code"}
-from matplotlib.animation import ArtistAnimation
-from mr2.algorithms.csm import walsh
-
-fig, axes = plt.subplots(1, 2, figsize=(7, 5.5), facecolor='black')
-fig.subplots_adjust(0, 0, 1, 0.87, wspace=0.02)
-frames = []
-for i, n in enumerate(counts, start=1):
-    step = 1 + round((len(history) - 1) * (i / len(counts)) ** 2)
-    coils = history[step - 1]
-    current = (walsh(coils, smoothing_width=5).conj() * coils).sum(dim=-4).abs().squeeze().cpu()
-    labels = (f'4,096 Gaussians\nAdam step {step}', f'60 Adam steps\n{n:,} Gaussian' + ('s' if n > 1 else ''))
-    frame = []
-    for ax, image, label in zip(axes, (current, fits[n]), labels, strict=True):
-        ax.axis('off')
-        frame.append(ax.imshow(image.rot90().numpy(), cmap='gray', vmin=0, vmax=vmax))
-        frame.append(ax.text(0.5, 1.03, label, transform=ax.transAxes, ha='center', color='white'))
-    frames.append(frame)
-plt.close(fig)
-plt.rcParams['animation.html'] = 'jshtml'
-ArtistAnimation(fig, frames, interval=350)
