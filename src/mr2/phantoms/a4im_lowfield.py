@@ -226,7 +226,7 @@ class IBTDataset(IsmrmrdDataset):
                 item.data.shape != first.data.shape
                 or item.traj != first.traj
                 or item.header.acq_info.orientation != first.header.acq_info.orientation
-                or item.header.acq_info.position != first.header.acq_info.position
+                or (item.header.acq_info.position != first.header.acq_info.position).any()
                 or any(getattr(item.header, key) != getattr(first.header, key) for key in geometry)
                 or any(
                     not torch.equal(
