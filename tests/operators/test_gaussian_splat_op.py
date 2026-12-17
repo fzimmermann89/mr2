@@ -4,7 +4,7 @@ import pytest
 import torch
 from mr2.data import SpatialDimension
 from mr2.data.traj_calculators import KTrajectoryCartesian
-from mr2.operators import FourierOp, GaussianFourierOp, GaussianSplatOp
+from mr2.operators import FourierOp, GaussianSplatKSpaceOp, GaussianSplatOp
 from mr2.utils import RandomGenerator
 
 
@@ -19,7 +19,7 @@ def test_gaussian_fourier(nz: int) -> None:
     sigma = torch.tensor([[[2.4, 2.5], [2.5, 2.6], [2.7, 2.4]]], dtype=torch.float64)[:, -ndim:].requires_grad_()
     parameters = coefficients, centers, sigma
     sampled = FourierOp(matrix, matrix, traj) @ GaussianSplatOp(matrix)
-    analytic = GaussianFourierOp(matrix, traj)
+    analytic = GaussianSplatKSpaceOp(matrix, traj)
     (expected,) = sampled(*parameters)
     (actual,) = analytic(*parameters)
     torch.testing.assert_close(actual, expected)

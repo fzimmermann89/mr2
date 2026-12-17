@@ -14,7 +14,7 @@ from mr2.data.traj_calculators import KTrajectoryCartesian
 from mr2.operators import (
     DensityCompensationOp,
     FastFourierOp,
-    GaussianFourierOp,
+    GaussianSplatKSpaceOp,
     GaussianSplatOp,
     LinearOperator,
     Operator,
@@ -68,7 +68,7 @@ class GaussianSplatReconstruction(DirectReconstruction):
         dcf
             Density compensation used only for initialization.
         analytic
-            Evaluate `~mr2.operators.GaussianFourierOp` on a separable trajectory.
+            Evaluate `~mr2.operators.GaussianSplatKSpaceOp` on a separable trajectory.
             Render the fitted spectrum on the full encoding grid with an inverse FFT.
             Otherwise render with `~mr2.operators.GaussianSplatOp` before encoding.
         n_gaussians
@@ -108,7 +108,7 @@ class GaussianSplatReconstruction(DirectReconstruction):
         if not self.analytic:
             return GaussianSplatOp(recon).to(kdata.data.device)
         encoding = kdata.header.encoding_matrix
-        spectrum = GaussianFourierOp(encoding, KTrajectoryCartesian.fullysampled(encoding)).to(kdata.data.device)
+        spectrum = GaussianSplatKSpaceOp(encoding, KTrajectoryCartesian.fullysampled(encoding)).to(kdata.data.device)
         return FastFourierOp(recon_matrix=recon, encoding_matrix=encoding).H @ spectrum
 
     def _initial_geometry(self, magnitude: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -152,7 +152,7 @@ class GaussianSplatReconstruction(DirectReconstruction):
         Returns
         -------
             Integrated coefficients in input units, centers and standard deviations in pixels,
-            ready for `~mr2.operators.GaussianSplatOp` or `~mr2.operators.GaussianFourierOp`.
+            ready for `~mr2.operators.GaussianSplatOp` or `~mr2.operators.GaussianSplatKSpaceOp`.
         """
         return self._fit(kdata, self._image_op(kdata))
 
@@ -162,7 +162,9 @@ class GaussianSplatReconstruction(DirectReconstruction):
         if self.noise is not None:
             kdata = prewhiten_kspace(kdata, self.noise)
         acquisition = self.fourier_op if self.csm_op is None else self.fourier_op @ self.csm_op
-        model = GaussianFourierOp(kdata.header.encoding_matrix, kdata.traj) if self.analytic else acquisition @ render
+        model = (
+            GaussianSplatKSpaceOp(kdata.header.encoding_matrix, kdata.traj) if self.analytic else acquisition @ render
+        )
 
         with torch.no_grad():
             initial = self.direct_reconstruction(kdata, noise=False).data

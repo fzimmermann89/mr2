@@ -65,7 +65,7 @@ class GaussianSplatOp(Operator[torch.Tensor, torch.Tensor, torch.Tensor, tuple[t
         return (_synthesize(coefficients, factors),)
 
 
-class GaussianFourierOp(Operator[torch.Tensor, torch.Tensor, torch.Tensor, tuple[torch.Tensor]]):
+class GaussianSplatKSpaceOp(Operator[torch.Tensor, torch.Tensor, torch.Tensor, tuple[torch.Tensor]]):
     """Evaluate the continuous Fourier transform of the blobs in `GaussianSplatOp`.
 
     Uses the orthonormal scaling of `FourierOp`. Unlike an FFT of sampled blobs,
