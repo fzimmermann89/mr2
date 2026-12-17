@@ -92,6 +92,11 @@ article td a.reference:hover {
 
 /* ---------- Sidebar ---------- */
 
+/* Follow the system theme instead of offering a manual override. */
+.theme-toggle-container {
+    display: none;
+}
+
 .sidebar-brand {
     padding: 1rem var(--sidebar-item-spacing-horizontal) 0.5rem;
 }
