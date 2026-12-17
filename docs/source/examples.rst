@@ -3,7 +3,8 @@ Examples
 
 Each notebook includes data acquisition and plotting cells, with a Colab
 badge for running it in a browser. Downloads need network access and local
-storage. The B0 correction notebook generates a phantom instead.
+storage. The B0 correction example uses a synthetic phantom. The Gaussian splat
+example uses the 0.3 T M4Raw validation archive (3 GB).
 The Colab install cell installs the PyPI release if ``mr2`` is absent. For
 APIs only available on main, replace it with the GitHub installation from
 :doc:`user_guide`.
@@ -49,6 +50,7 @@ accelerated 47 mT acquisitions in the OSI² ONE dataset.
    _notebooks/pgd_wavelet_reconstruction
    _notebooks/tv_minimization_reconstruction_pdhg
    _notebooks/tgv_reconstruction
+   _notebooks/gaussian_splat_reconstruction
    _notebooks/locally_low_rank_reconstruction
    _notebooks/motion_corrected_reconstruction
    _notebooks/b0_correction

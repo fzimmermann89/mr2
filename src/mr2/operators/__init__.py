@@ -23,6 +23,7 @@ from mr2.operators.EinsumOp import EinsumOp
 from mr2.operators.FastFourierOp import FastFourierOp
 from mr2.operators.FiniteDifferenceOp import FiniteDifferenceOp
 from mr2.operators.FourierOp import FourierOp
+from mr2.operators.GaussianSplatOp import GaussianFourierOp, GaussianSplatOp
 from mr2.operators.GridSamplingOp import GridSamplingOp
 from mr2.operators.IdentityOp import IdentityOp
 from mr2.operators.Jacobian import Jacobian
@@ -68,6 +69,8 @@ __all__ = [
     'FiniteDifferenceOp',
     'FourierOp',
     'FunctionalType',
+    'GaussianFourierOp',
+    'GaussianSplatOp',
     'GridSamplingOp',
     'IdentityOp',
     'Jacobian',
