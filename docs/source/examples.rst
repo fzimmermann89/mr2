@@ -3,8 +3,7 @@ Examples
 
 Each notebook includes data acquisition and plotting cells, with a Colab
 badge for running it in a browser. Downloads need network access and local
-storage. The B0 correction example uses a synthetic phantom. The Gaussian splat
-example uses the 0.3 T M4Raw validation archive (3 GB).
+storage. The B0 correction notebook generates a phantom instead.
 The Colab install cell installs the PyPI release if ``mr2`` is absent. For
 APIs only available on main, replace it with the GitHub installation from
 :doc:`user_guide`.
@@ -39,8 +38,9 @@ acquisitions and run iterative solvers, which cost more than a single adjoint
 reconstruction.
 The total generalized variation (TGV) example compares TV and TGV on a
 fully sampled 72 mT knee scan from the i3M A4IM dataset.
-The locally low-rank example reconstructs four brain contrasts jointly from
-accelerated 47 mT acquisitions in the OSI² ONE dataset.
+The Gaussian splat and locally low-rank examples share the 288 MB OSI² ONE
+brain dataset at 47 mT. The first fits a single undersampled slice and the
+second reconstructs four accelerated contrasts jointly.
 
 .. toctree::
    :maxdepth: 1
