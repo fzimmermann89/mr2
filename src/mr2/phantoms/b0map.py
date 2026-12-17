@@ -1,12 +1,52 @@
 """Random B0 map generation."""
 
-from math import isqrt
+from functools import lru_cache
+from math import isqrt, pi, sqrt
 
 import torch
-from scipy.special import sph_harm_y
 
 from mr2.data.SpatialDimension import SpatialDimension
 from mr2.utils.RandomGenerator import RandomGenerator
+
+
+@lru_cache(maxsize=16)
+def _sh_monomial_matrix(max_degree: int) -> torch.Tensor:
+    """Build ``(n_coefficients, p, p, p)`` tensor mapping real SH to ``z^a y^b x^c`` monomials."""
+    p = max_degree + 1
+    with torch.inference_mode(False):
+        basis = torch.zeros((p * p, p, p, p), dtype=torch.float64)
+        w_mm = torch.zeros((p, p), dtype=torch.complex128)
+        w_mm[0, 0] = 1.0
+
+        for order in range(max_degree + 1):
+            if order > 0:
+                w_next = torch.zeros_like(w_mm)
+                w_next[:, 1:] = w_mm[:, :-1]
+                w_next[1:, :] += 1j * w_mm[:-1, :]
+                w_mm = sqrt((2 * order - 1) / (2 * order)) * w_next
+
+            w_prev2: torch.Tensor | None = None
+            w_prev1 = torch.zeros((p, p, p), dtype=torch.complex128)
+            w_prev1[0] = w_mm
+            for degree in range(order, max_degree + 1):
+                if degree == order:
+                    w_lm = w_prev1
+                else:
+                    w_lm = torch.zeros_like(w_prev1)
+                    w_lm[1:] = ((2 * degree - 1) / sqrt(degree * degree - order * order)) * w_prev1[:-1]
+                    if w_prev2 is not None:
+                        c2 = sqrt(((degree - 1) ** 2 - order * order) / (degree * degree - order * order))
+                        w_lm[2:] -= c2 * w_prev2[:-2]
+                        w_lm[:, 2:] -= c2 * w_prev2[:, :-2]
+                        w_lm[:, :, 2:] -= c2 * w_prev2[:, :, :-2]
+
+                norm = sqrt((2 * degree + 1) / ((4 if order == 0 else 2) * pi))
+                basis[degree * degree + degree + order] = norm * w_lm.real
+                if order > 0:
+                    basis[degree * degree + degree - order] = norm * w_lm.imag
+                w_prev2, w_prev1 = w_prev1, w_lm
+
+        return basis[1:].float()
 
 
 def random_b0_sh_coefficients(
@@ -35,13 +75,9 @@ def random_b0_sh_coefficients(
     """
     if max_degree < 0:
         raise ValueError('max_degree must be non-negative.')
-    rng = RandomGenerator(seed)
-    coefficients = [
-        rng.randn_tensor((1,), torch.float64) * sigma * degree**scaling_power
-        for degree in range(1, max_degree + 1)
-        for _ in range(2 * degree + 1)
-    ]
-    return torch.cat(coefficients) if coefficients else torch.empty(0, dtype=torch.float64)
+    degrees = torch.arange(1, max_degree + 1)
+    scales = (sigma * degrees.float() ** scaling_power).repeat_interleave(2 * degrees + 1)
+    return RandomGenerator(seed).randn_tensor(scales.shape, torch.float32) * scales
 
 
 def b0map_from_sh_coefficients(
@@ -58,48 +94,35 @@ def b0map_from_sh_coefficients(
     fov
         Field of view in meters (fov_z, fov_y, fov_x).
     coefficients
-        Coefficients in the order returned by :func:`random_b0_sh_coefficients`. The output has the same unit as these
-        coefficients.
+        Coefficients of shape ``(..., C)`` in the order returned by :func:`random_b0_sh_coefficients`, where
+        ``C = (max_degree + 1)**2 - 1``. The output has the same unit and device as these coefficients.
 
     Returns
     -------
     b0_map
-        B0 field map with dimensions (z, y, x), in the unit of ``coefficients``.
+        Float32 B0 field map with dimensions ``(..., z, y, x)``, in the unit of ``coefficients``.
     """
-    if coefficients.ndim != 1:
-        raise ValueError('coefficients must be one-dimensional.')
-    max_degree = isqrt(coefficients.numel() + 1) - 1
-    if (max_degree + 1) ** 2 - 1 != coefficients.numel():
+    if coefficients.ndim < 1:
+        raise ValueError('coefficients must be at least one-dimensional.')
+    n_coefficients = coefficients.shape[-1]
+    max_degree = isqrt(n_coefficients + 1) - 1
+    if (max_degree + 1) ** 2 - 1 != n_coefficients:
         raise ValueError('The number of coefficients must be (max_degree + 1)**2 - 1.')
 
-    r_ref = max(fov.zyx) / 2
-    z = torch.linspace(-fov.z / 2, fov.z / 2, shape.z)
-    y = torch.linspace(-fov.y / 2, fov.y / 2, shape.y)
-    x = torch.linspace(-fov.x / 2, fov.x / 2, shape.x)
-    z, y, x = torch.meshgrid(z, y, x, indexing='ij')
-    r = torch.sqrt(x**2 + y**2 + z**2)
-    theta = torch.arccos(torch.clamp(z / (r + 1e-12), -1, 1))
-    phi = torch.atan2(y, x)
+    max_fov = float(max(fov.zyx))
+    if max_fov <= 0:
+        raise ValueError('At least one fov dimension must be positive.')
 
-    b0_map = torch.zeros(shape.zyx, dtype=torch.float64)
-    phi_numpy = phi.numpy()
-    theta_numpy = theta.numpy()
-
-    index = 0
-    for degree in range(1, max_degree + 1):
-        for order in range(-degree, degree + 1):
-            if order > 0:
-                harmonic = (-1) ** order * 2**0.5 * sph_harm_y(degree, order, theta_numpy, phi_numpy).real
-            elif order == 0:
-                harmonic = sph_harm_y(degree, 0, theta_numpy, phi_numpy).real
-            else:
-                harmonic = (-1) ** order * 2**0.5 * sph_harm_y(degree, -order, theta_numpy, phi_numpy).imag
-
-            solid_harmonic = (r / r_ref) ** degree * torch.from_numpy(harmonic)
-            b0_map += coefficients[index] * solid_harmonic
-            index += 1
-
-    return b0_map
+    coeffs = coefficients.to(dtype=torch.float32)
+    device = coeffs.device
+    exps = torch.arange(max_degree + 1, device=device)
+    pz, py, px = (
+        torch.linspace(-float(f) / max_fov, float(f) / max_fov, int(n), dtype=torch.float32, device=device)[:, None]
+        ** exps
+        for f, n in zip(fov.zyx, shape.zyx, strict=True)
+    )
+    mono = torch.einsum('...n,nabc->...abc', coeffs, _sh_monomial_matrix(max_degree).to(device=device))
+    return torch.einsum('...abc,za,yb,xc->...zyx', mono, pz, py, px)
 
 
 def random_b0map(

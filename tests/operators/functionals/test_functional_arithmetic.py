@@ -61,7 +61,7 @@ def test_functional_negative_scale(
 def test_functional_scaling_zero_forward(functional: type[ElementaryFunctional]):
     """Test if zero scaled forward is zero."""
     rng = RandomGenerator(1)
-    x = rng.complex64_tensor((10, 10))
+    x = rng.complex64_tensor((10, 10, 10))
     f = cast(ProximableFunctional, torch.zeros(10) * make_functional(functional, dim=0))
     (fx,) = f(x)
     torch.testing.assert_close(fx, 0 * fx)
