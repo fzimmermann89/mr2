@@ -18,13 +18,13 @@ DEFAULT_IGNORE_FLAGS = (
 )
 
 
-def is_image_acquisition(acquisition: ismrmrd.Acquisition) -> bool:
+def is_image_acquisition(acquisition: ismrmrd.Acquisition | ismrmrd.AcquisitionHeader) -> bool:
     """Test if acquisition was obtained for imaging.
 
     Parameters
     ----------
     acquisition
-        ISMRMRD acquisition
+        ISMRMRD acquisition or acquisition header.
 
     Returns
     -------

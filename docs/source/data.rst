@@ -178,3 +178,85 @@ folders, and BART arrays; BART image imports require a reference header.
 not provided by ``IData.from_file``. K-space, images, sensitivity maps and density
 weights also support BART export through ``to_bart``. Consult each method for
 format-specific shape and metadata requirements.
+
+Siemens Twix and Bruker ParaVision
+----------------------------------
+
+``KData.from_file`` detects Twix measurements from the binary header and
+ParaVision scans from the raw file and its neighboring parameter files.
+Both formats require filesystem paths. For example, these calls load
+Cartesian scans:
+
+.. code-block:: python
+
+    from mr2.data import KData
+    from mr2.data.traj_calculators import KTrajectoryCartesian
+
+    twix = KData.from_file('meas.dat', KTrajectoryCartesian(), dataset_idx=-1)
+    bruker = KData.from_file('experiment/3', KTrajectoryCartesian())
+    same_scan = KData.from_file('experiment/3/fid', KTrajectoryCartesian())
+
+To bypass detection, pass ``file_format='twix'`` or ``file_format='bruker'``.
+
+Twix supports VB and VD files with ASCCONV parameters. The default is the
+last measurement. Select the first with ``dataset_idx=0``. The default filter
+excludes noise and separate calibration scans. For a matching Pulseq sequence,
+pass ``KTrajectoryPulseq('scan.seq')`` from ``mr2.data.traj_calculators``.
+The sequence must describe the retained readouts in acquisition order.
+The calculator supplies coordinates. The matrix sizes and trajectory type
+still come from the scanner protocol, which can describe a Cartesian grid
+even for a spiral Pulseq acquisition. If the sequence defines a different
+grid, pass its known values through ``header_overwrites``. For example, for
+a single slice with a 128 by 128 spiral grid:
+
+.. code-block:: python
+
+    from mr2.data import SpatialDimension
+    from mr2.data.enums import TrajectoryType
+    from mr2.data.traj_calculators import KTrajectoryPulseq
+
+    matrix = SpatialDimension(z=1, y=128, x=128)
+    spiral = KData.from_file(
+        'meas.dat',
+        KTrajectoryPulseq('scan.seq'),
+        header_overwrites={
+            'encoding_matrix': matrix,
+            'recon_matrix': matrix,
+            'trajectory_type': TrajectoryType.SPIRAL,
+        },
+    )
+
+The Twix reader uses the numeric Siemens measurement UID as the measurement
+ID. It reads the patient name when present, so the resulting header can
+contain identifying information. Acquisition timestamps give the scanner
+clock time in seconds. To set the scan date, pass ``datetime`` through
+``header_overwrites``.
+
+A ParaVision scan directory must contain ``acqp``, ``method`` and either
+``fid`` or ``rawdata.job0``. The reader supports one readout per block with
+explicit phase steps. For a stored float64 ``traj`` file, omit the trajectory
+argument to normalize the coordinates to the encoding matrix. Normalization
+uses all spokes, so selecting a subset leaves their coordinates unchanged.
+Pass ``KTrajectoryIsmrmrd(normalize=False)`` to keep the stored units.
+For packed spiral trajectories, MR2 matches the imaging samples to the full
+measured trajectory in ``method``. A supplied calculator or ``KTrajectory``
+bypasses ``traj`` and must describe the full FIDs. Paired ZTE projections need
+an explicit acquisition trajectory. The low-level reader returns empty
+coordinates for these projections. Spectroscopy, EPI shots containing multiple readouts
+and additional object dimensions are unsupported.
+
+Both formats accept the same ``acquisition_filter_criterion`` as
+``KData.from_ismrmrd``. The predicate sees each complete ISMRMRD acquisition
+in file order. For example, to select only the first slice:
+
+.. code-block:: python
+
+    from mr2.data.acq_filters import is_image_acquisition
+
+    def first_slice(acq):
+        return is_image_acquisition(acq) and acq.idx.slice == 0
+
+    first = KData.from_file('experiment/3', KTrajectoryCartesian(), acquisition_filter_criterion=first_slice)
+
+For access before filtering or sorting, `mr2.data.read_twix` and
+`mr2.data.read_bruker` return an ISMRMRD header and an acquisition iterator.

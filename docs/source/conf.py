@@ -129,6 +129,7 @@ def get_build_info() -> dict[str, str | bool]:
 build_info = get_build_info()
 
 html_favicon = '_static/favicon.svg'
+html_logo = '_static/logo.svg'
 html_theme = 'furo'
 html_title = 'MR²'
 html_show_sphinx = False
@@ -138,8 +139,6 @@ html_static_path = ['_static']
 html_css_files = ['custom.css']
 html_js_files = ['sidebar.js']
 html_theme_options = {
-    'light_logo': 'logo.svg',
-    'dark_logo': 'logo_white.svg',
     'sidebar_hide_name': True,
     'top_of_page_buttons': [],
     'announcement': ''
