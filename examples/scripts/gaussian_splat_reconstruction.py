@@ -133,23 +133,39 @@ for ax, image, title in zip(
 plt.show()
 
 # %% [markdown]
-# We extend the comparison to 4,096 Gaussians. For this last fit, we also
-# record the coil images after each Adam step using `callback`.
+# For 4,096 Gaussians we run 200 Adam steps. We use the image at step 60
+# for both comparisons and keep later steps to see how the fit evolves.
 
 # %%
-history: list[torch.Tensor] = []
+from mr2.algorithms.optimizers import OptimizerStatus
+
+steps = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, *range(20, 201, 5)]
+history: dict[int, torch.Tensor] = {}
+
+
+def record_fit(status: OptimizerStatus) -> None:
+    """Save coil images at the selected Adam steps."""
+    step = status['iteration_number'] + 1
+    if step in steps:
+        history[step] = status['solution'][0]
+
+
 sampled = GaussianSplatReconstruction(
-    scan,
-    n_gaussians=4096,
-    max_iterations=60,
-    learning_rate=0.1,
-    seed=42,
-    callback=lambda step: history.append(step['solution'][0]),
+    scan, n_gaussians=4096, max_iterations=200, learning_rate=0.1, seed=42, callback=record_fit
 )
-fits[4096] = sampled(scan).rss().squeeze()
+sampled_image = sampled(scan)
 
 # %% tags=["hide-input"] mystnb={"code_prompt_show": "Show additional fits and animation code"}
 from matplotlib.animation import ArtistAnimation
+from mr2.algorithms.csm import walsh
+
+
+def combine(coils: torch.Tensor) -> torch.Tensor:
+    """Combine the intermediate coil images as in the final reconstruction."""
+    return (walsh(coils, smoothing_width=5).conj() * coils).sum(dim=-4).abs().squeeze()
+
+
+fits[4096] = combine(history[60])
 
 counts = [1, 2, 3, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096]
 for n in counts:
@@ -178,25 +194,19 @@ animate([('1 Gaussian' if n == 1 else f'{n:,} Gaussians', fits[n]) for n in coun
 # %% [markdown]
 # ## Fitting 4,096 Gaussians
 #
-# Here we follow a single fit. Adam updates the centers, widths and complex
-# coefficients together. We combine the intermediate coil images with Walsh
-# maps just as we do for the final image.
+# Adam updates the centers, widths and complex coefficients together.
+# The animation shows the first few steps in detail, then every fifth step
+# through step 200.
 
 # %% tags=["hide-input"] mystnb={"code_prompt_show": "Show fitting animation code"}
-from mr2.algorithms.csm import walsh
-
-progress = []
-for step in (1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60):
-    coils = history[step - 1]
-    image = (walsh(coils, smoothing_width=5).conj() * coils).sum(dim=-4).abs().squeeze()
-    progress.append((f'Adam step {step}', image))
-animate(progress, interval=300)
+progress = [(f'Adam step {step}', combine(coils)) for step, coils in history.items()]
+animate(progress, interval=200)
 
 # %% [markdown]
 # ## Single-repetition reconstruction
 #
 # For separable trajectories, `analytic=True` selects the analytic model.
-# The same seed gives both fits the same initial centers.
+# We compare both models after 60 steps from the same initial centers.
 
 # %%
 analytic = GaussianSplatReconstruction(
