@@ -230,10 +230,17 @@ def test_ibt_incompatible_geometry(ismrmrd_cart, tmp_path, monkeypatch) -> None:
     for average in (0, 1):
         (tmp_path / f'Brain-T2_average{average}.h5').touch()
     first = KData.from_file(ismrmrd_cart.filename, KTrajectoryCartesian())
+    first.header.acq_info.position.z = torch.arange(first.data.shape[0], dtype=torch.float32).view(-1, 1, 1, 1, 1)
     second = first.clone()
-    second.header.recon_fov.x *= 2
     dataset = IBTDataset(tmp_path, individual_averages=True)
-    monkeypatch.setattr(dataset, 'load', Mock(side_effect=[first, second]))
+    monkeypatch.setattr(dataset, 'load', Mock(side_effect=[first, second] * 3))
+    assert dataset[0].shape[0] == 2
+
+    second.header.acq_info.position.z[-1] += 1
+    with pytest.raises(ValueError, match='Incompatible individual averages'):
+        dataset[0]
+    second.header.acq_info.position.z[-1] -= 1
+    second.header.recon_fov.x *= 2
     with pytest.raises(ValueError, match='Incompatible individual averages'):
         dataset[0]
 

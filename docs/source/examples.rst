@@ -83,7 +83,8 @@ The ConvDecoder example fits an untrained network to a single undersampled
 acquisition, without a training dataset.
 The Gaussian splat example uses autograd to fit the positions, widths and
 complex intensities of overlapping Gaussians to measured k-space data.
-It shares the 288 MB OSI² ONE download with the locally low-rank example.
+It compares a single acquisition from the A4IM IBT 0.6 T brain dataset
+with a reference averaged from 13 other repetitions.
 The MoDL example trains a small unrolled network with conjugate-gradient
 data consistency on simulated BrainWeb images.
 

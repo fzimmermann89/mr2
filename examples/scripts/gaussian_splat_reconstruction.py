@@ -30,9 +30,9 @@ torch.set_flush_denormal(True)
 torch.set_num_threads(min(4, torch.get_num_threads()))
 
 grid = SpatialDimension(z=1, y=64, x=64)
-coefficients = torch.tensor([[1.0, 1.0j, -1.0]])
-centers = torch.tensor([[-14.0, 2.0, 14.0], [-9.5, 15.0, -10.0]])
-widths = torch.tensor([[3.0, 8.0, 5.0], [8.0, 3.0, 5.0]])
+coefficients = torch.tensor([[[1.0, 1.0j, -1.0]]])
+centers = torch.tensor([[[-14.0, 2.0, 14.0], [-9.5, 15.0, -10.0]]])
+widths = torch.tensor([[[3.0, 8.0, 5.0], [8.0, 3.0, 5.0]]])
 
 splat = GaussianSplatOp(grid)
 (image,) = splat(coefficients, centers, widths)
@@ -47,7 +47,8 @@ splat = GaussianSplatOp(grid)
 # Following [MR-blob](https://archive.ismrm.org/2024/1911_Bqs6msPdq.html),
 # `~mr2.operators.GaussianSplatKSpaceOp` evaluates this transform directly at the
 # sampling locations. This avoids aliasing when a Gaussian is too narrow
-# to sample accurately on the image grid.
+# to sample accurately on the image grid. For the three broad Gaussians
+# above, the two spectra agree closely.
 
 # %%
 trajectory = KTrajectoryCartesian.fullysampled(grid)
@@ -133,13 +134,15 @@ for ax, image, title in zip(
 plt.show()
 
 # %% [markdown]
-# For 4,096 Gaussians we run 200 Adam steps. We use the image at step 60
-# for both comparisons and keep later steps to see how the fit evolves.
+# We compare all fits after 60 Adam steps so each has the same optimization
+# budget. With 4,096 Gaussians we continue to step 200 to see how the image
+# changes as the model fits the finer details and noise in a single repetition.
 
 # %%
+from mr2.algorithms.csm import walsh
 from mr2.algorithms.optimizers import OptimizerStatus
 
-steps = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, *range(20, 201, 5)]
+steps = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, *range(20, 200, 5)]
 history: dict[int, torch.Tensor] = {}
 
 
@@ -155,10 +158,6 @@ sampled = GaussianSplatReconstruction(
 )
 sampled_image = sampled(scan)
 
-# %% tags=["hide-input"] mystnb={"code_prompt_show": "Show additional fits and animation code"}
-from matplotlib.animation import ArtistAnimation
-from mr2.algorithms.csm import walsh
-
 
 def combine(coils: torch.Tensor) -> torch.Tensor:
     """Combine the intermediate coil images as in the final reconstruction."""
@@ -166,6 +165,9 @@ def combine(coils: torch.Tensor) -> torch.Tensor:
 
 
 fits[4096] = combine(history[60])
+
+# %% tags=["hide-input"] mystnb={"code_prompt_show": "Show additional fits and animation code"}
+from matplotlib.animation import ArtistAnimation
 
 counts = [1, 2, 3, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096]
 for n in counts:
@@ -200,6 +202,7 @@ animate([('1 Gaussian' if n == 1 else f'{n:,} Gaussians', fits[n]) for n in coun
 
 # %% tags=["hide-input"] mystnb={"code_prompt_show": "Show fitting animation code"}
 progress = [(f'Adam step {step}', combine(coils)) for step, coils in history.items()]
+progress.append(('Adam step 200', sampled_image.rss().squeeze()))
 animate(progress, interval=200)
 
 # %% [markdown]

@@ -58,9 +58,9 @@ class GaussianSplatOp(Operator[torch.Tensor, torch.Tensor, torch.Tensor, tuple[t
         """Evaluate the one-dimensional Gaussian factors."""
         factors = []
         axes = (self.y, self.x) if self.z is None else (self.z, self.y, self.x)
-        for dim, axis in enumerate(axes):
-            width = sigma[..., dim, None, :]
-            offset = axis[:, None] - centers[..., dim, None, :]
+        for axis, center, width in zip(axes, centers.unbind(-2), sigma.unbind(-2), strict=True):
+            offset = axis[:, None] - center.unsqueeze(-2)
+            width = width.unsqueeze(-2)
             factors.append(torch.exp(-0.5 * (offset / width).square()) / (sqrt(2 * pi) * width))
         return (_synthesize(coefficients, factors),)
 
@@ -117,8 +117,9 @@ class GaussianSplatKSpaceOp(Operator[torch.Tensor, torch.Tensor, torch.Tensor, t
         """Evaluate the Fourier envelope and phase along each axis."""
         factors = []
         axes = (self.ky, self.kx) if self.kz is None else (self.kz, self.ky, self.kx)
-        for dim, (k, size) in enumerate(zip(axes, self.shape, strict=True)):
-            omega = (2 * pi / size) * k.to(centers.dtype).unsqueeze(-1)
-            decay = -0.5 * (omega * sigma[..., dim, None, :]).square()
-            factors.append(torch.complex(decay, -omega * centers[..., dim, None, :]).exp())
+        dtype = torch.promote_types(centers.dtype, sigma.dtype)
+        for k, size, center, width in zip(axes, self.shape, centers.unbind(-2), sigma.unbind(-2), strict=True):
+            omega = (2 * pi / size) * k.to(dtype).unsqueeze(-1)
+            decay = -0.5 * (omega * width.unsqueeze(-2)).square()
+            factors.append(torch.complex(decay, -omega * center.unsqueeze(-2)).exp())
         return (_synthesize(coefficients, factors) / sqrt(prod(self.shape)),)
