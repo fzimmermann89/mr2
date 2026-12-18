@@ -81,6 +81,10 @@ simulate echoes and trains a CNN through L-BFGS fitting and dictionary
 matching on CPU.
 The ConvDecoder example fits an untrained network to a single undersampled
 acquisition, without a training dataset.
+The Gaussian splat example uses autograd to fit the positions, widths and
+complex intensities of overlapping Gaussians to measured k-space data.
+It compares a single acquisition from the A4IM IBT 0.6 T brain dataset
+with a reference averaged from 13 other repetitions.
 The MoDL example trains a small unrolled network with conjugate-gradient
 data consistency on simulated BrainWeb images.
 
@@ -89,4 +93,5 @@ data consistency on simulated BrainWeb images.
 
    _notebooks/differentiable_optimization
    _notebooks/conv_decoder_reconstruction
+   _notebooks/gaussian_splat_reconstruction
    _notebooks/simple_modl
