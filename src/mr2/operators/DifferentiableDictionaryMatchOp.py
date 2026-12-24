@@ -418,9 +418,6 @@ class DifferentiableDictionaryMatchOp(Operator[torch.Tensor, tuple[Unpack[Tin]]]
         )
         lhs = (direction.conj()[:, None] * lhs[:, index][:, :, index] * direction).real
         rhs = (direction.conj() * rhs[:, index]).real
-        # Zero signal can leave parameters unobservable. Keep their dictionary values.
-        inactive = lhs.diagonal(dim1=-2, dim2=-1) == 0
-        lhs = lhs + torch.diag_embed(inactive)
         step = torch.linalg.solve(lhs, rhs.to(lhs.dtype)) * direction
         delta = step.new_zeros(len(step), n_x).index_add(1, index, step)
 
