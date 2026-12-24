@@ -165,7 +165,7 @@ class ConvDecoderReconstruction(DirectReconstruction):
             if self.callback is not None:
                 with torch.no_grad():
                     solution = image() * scale
-                if self.callback({'solution': (solution,), 'iteration_number': iteration}) is False:
+                if self.callback(OptimizerStatus(solution=(solution,), iteration_number=iteration)) is False:
                     break
         with torch.no_grad():
             result = image() * scale

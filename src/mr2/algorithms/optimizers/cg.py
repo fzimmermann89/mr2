@@ -1,6 +1,7 @@
 """Conjugate Gradient for linear systems with self-adjoint positive semidefinite linear operator."""
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 
 import torch
 from typing_extensions import Unpack, overload
@@ -11,6 +12,7 @@ from mr2.operators.LinearOperatorMatrix import LinearOperatorMatrix
 from mr2.utils.dot import dot
 
 
+@dataclass
 class CGStatus(OptimizerStatus):
     """Status of the conjugate gradient algorithm."""
 
@@ -167,12 +169,12 @@ def cg(
 
         if callback is not None:
             continue_iterations = callback(
-                {
-                    'solution': solution,
-                    'iteration_number': iteration,
-                    'residual': residual,
-                    'preconditioned_residual': direction,
-                }
+                CGStatus(
+                    solution=solution,
+                    iteration_number=iteration,
+                    residual=residual,
+                    preconditioned_residual=direction,
+                )
             )
             if continue_iterations is False:
                 break

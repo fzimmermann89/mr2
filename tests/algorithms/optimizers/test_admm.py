@@ -100,11 +100,11 @@ def test_admm_linear_callback_early_stop() -> None:
     def callback(admm_status: ADMMLinearStatus):
         nonlocal callback_count
         _, _, _, _, _ = (
-            admm_status['iteration_number'],
-            admm_status['solution'][0],
-            admm_status['z'],
-            admm_status['u'],
-            admm_status['objective'](*admm_status['solution']),
+            admm_status.iteration_number,
+            admm_status.solution[0],
+            admm_status.z,
+            admm_status.u,
+            admm_status.objective(*admm_status.solution),
         )
         callback_count += 1
         return False
@@ -131,13 +131,14 @@ def test_admm_l2_callback_early_stop() -> None:
     callback_count = 0
 
     def callback(admm_status: ADMML2Status):
+        assert admm_status.objective is not None
         nonlocal callback_count
         _, _, _, _, _ = (
-            admm_status['iteration_number'],
-            admm_status['solution'][0],
-            admm_status['z'],
-            admm_status['u'],
-            admm_status['objective'](*admm_status['solution']),
+            admm_status.iteration_number,
+            admm_status.solution[0],
+            admm_status.z,
+            admm_status.u,
+            admm_status.objective(*admm_status.solution),
         )
         callback_count += 1
         return False
@@ -301,8 +302,8 @@ def test_primal_unchanged_is_not_convergence() -> None:
         callback=statuses.append,
     )
     assert len(statuses) > 1
-    torch.testing.assert_close(statuses[0]['solution'][0], data)
-    torch.testing.assert_close(statuses[0]['z'][0], torch.tensor([2.0], dtype=data.dtype))
+    torch.testing.assert_close(statuses[0].solution[0], data)
+    torch.testing.assert_close(statuses[0].z[0], torch.tensor([2.0], dtype=data.dtype))
     torch.testing.assert_close(result, torch.tensor([2.0], dtype=data.dtype))
 
 
@@ -324,7 +325,7 @@ def test_zero_data(tolerance: float, expected_iterations: int) -> None:
         callback=statuses.append,
     )
     assert len(statuses) == expected_iterations
-    assert [s['iteration_number'] for s in statuses] == list(range(expected_iterations))
+    assert [s.iteration_number for s in statuses] == list(range(expected_iterations))
     torch.testing.assert_close(result, data)
 
 
@@ -446,12 +447,12 @@ def test_block_updates_and_residuals(dtype: torch.dtype) -> None:
         primal = matrix @ x - z_new
         dual = matrix.mH @ (z_new - z) / tau
         u = u + primal
-        torch.testing.assert_close(torch.stack(status['solution']), x)
-        torch.testing.assert_close(torch.stack(status['primal_residual']), primal)
-        torch.testing.assert_close(torch.stack(status['dual_residual']), dual)
-        torch.testing.assert_close(torch.stack(status['u']), u)
-        torch.testing.assert_close(status['data_fidelity'](), 0.5 * (x - data).abs().square().sum())
-        assert 'objective' not in status
+        torch.testing.assert_close(torch.stack(status.solution), x)
+        torch.testing.assert_close(torch.stack(status.primal_residual), primal)
+        torch.testing.assert_close(torch.stack(status.dual_residual), dual)
+        torch.testing.assert_close(torch.stack(status.u), u)
+        torch.testing.assert_close(status.data_fidelity(), 0.5 * (x - data).abs().square().sum())
+        assert status.objective is None
         z = z_new
     assert len(statuses) == 2
     torch.testing.assert_close(torch.stack(result), x)
@@ -479,9 +480,9 @@ def test_transformed_l1_residual_stopping(as_callable: bool) -> None:
     torch.testing.assert_close(result, torch.nn.functional.softshrink(data, 0.8))
     assert 1 < len(statuses) < 256
     status = statuses[-1]
-    assert ('objective' in status) is not as_callable
-    if not as_callable:
-        torch.testing.assert_close(status['objective'](result), 0.5 * (result - data).square().sum() + g(2 * result)[0])
+    assert (status.objective is None) is as_callable
+    if status.objective is not None:
+        torch.testing.assert_close(status.objective(result), 0.5 * (result - data).square().sum() + g(2 * result)[0])
 
 
 def test_solution_stopping_compatibility() -> None:
@@ -552,6 +553,6 @@ def test_callback_data_fidelity_is_lazy() -> None:
     assert len(forward_calls) == baseline_calls
     assert len(statuses) == 2
     for index, status in enumerate(statuses, start=1):
-        expected = 0.5 * (2 * status['solution'][0] - data).square().sum()
-        torch.testing.assert_close(status['data_fidelity'](), expected)
+        expected = 0.5 * (2 * status.solution[0] - data).square().sum()
+        torch.testing.assert_close(status.data_fidelity(), expected)
         assert len(forward_calls) == baseline_calls + index

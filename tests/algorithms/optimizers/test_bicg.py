@@ -34,4 +34,4 @@ def test_alpha_convergence(preconditioned: bool, device: str) -> None:
         )
     torch.testing.assert_close(result, (rhs / 4,))
     assert len(statuses) == 1
-    torch.testing.assert_close(statuses[0]['residual'], (torch.zeros_like(rhs),))
+    torch.testing.assert_close(statuses[0].residual, (torch.zeros_like(rhs),))

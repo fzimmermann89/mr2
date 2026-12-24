@@ -1,10 +1,12 @@
 """Optimizer Status base class."""
 
+from dataclasses import dataclass
+
 import torch
-from typing_extensions import TypedDict
 
 
-class OptimizerStatus(TypedDict):
+@dataclass
+class OptimizerStatus:
     """Base class for OptimizerStatus."""
 
     solution: tuple[torch.Tensor, ...]

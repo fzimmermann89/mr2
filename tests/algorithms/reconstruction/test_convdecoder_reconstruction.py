@@ -84,8 +84,8 @@ def test_callback(kdata_and_operators: tuple[KData, FourierOp, SensitivityOp]) -
     )
     result = recon(kdata)
     assert len(statuses) == 1
-    assert statuses[0]['iteration_number'] == 0
-    torch.testing.assert_close(result.data, statuses[0]['solution'][0])
+    assert statuses[0].iteration_number == 0
+    torch.testing.assert_close(result.data, statuses[0].solution[0])
 
 
 def test_independent_slices(kdata_and_operators: tuple[KData, FourierOp, SensitivityOp]) -> None:

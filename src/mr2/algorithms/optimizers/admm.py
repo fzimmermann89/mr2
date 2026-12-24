@@ -14,7 +14,6 @@ from functools import partial
 from typing import Literal
 
 import torch
-from typing_extensions import NotRequired
 
 from mr2.algorithms.optimizers.cg import cg
 from mr2.algorithms.optimizers.OptimizerStatus import OptimizerStatus
@@ -67,6 +66,7 @@ class ADMMLinearStatus(OptimizerStatus):
     u: tuple[torch.Tensor, ...]
 
 
+@dataclass
 class ADMML2Status(OptimizerStatus):
     r"""Status of ADMM with L2 data term.
 
@@ -77,8 +77,8 @@ class ADMML2Status(OptimizerStatus):
     iteration_number
         Current iteration count.
     objective
-        Present only for a functional regularizer. Callable returning the objective value
-        :math:`\frac{1}{2}\|Op\,x-b\|_2^2 + g(Ax)`.
+        Callable returning the objective value :math:`\frac{1}{2}\|Op\,x-b\|_2^2 + g(Ax)`. `None` if the regularizer
+        is not a functional.
     tau
         Inverse ADMM penalty, tau = 1/rho.
     z
@@ -94,7 +94,7 @@ class ADMML2Status(OptimizerStatus):
         iteration. The forward operator is evaluated only when invoked.
     """
 
-    objective: NotRequired[Callable[[*tuple[torch.Tensor, ...]], torch.Tensor]]
+    objective: Callable[[*tuple[torch.Tensor, ...]], torch.Tensor] | None
     tau: float | torch.Tensor
     z: tuple[torch.Tensor, ...]
     u: tuple[torch.Tensor, ...]
@@ -358,7 +358,7 @@ def admm_l2(
         If it returns `False`, iterations stop early. With residual stopping,
         callbacks include the converged iteration. With solution stopping, an
         early return precedes the callback.
-        Status includes an objective only when ``g`` is a functional.
+        The objective in the status is `None` if ``g`` is not a functional.
 
     Returns
     -------
@@ -430,6 +430,12 @@ def admm_l2(
             tuple(predicted - measured for predicted, measured in zip(op_matrix(*values), b_tuple, strict=True))
         )
 
+    objective: Callable[..., torch.Tensor] | None = None
+    if functional is not None:
+
+        def objective(*values: torch.Tensor) -> torch.Tensor:
+            return data_fidelity(*values) + functional(*a_matrix(*values))[0]
+
     def norm(values: tuple[torch.Tensor, ...]) -> torch.Tensor:
         return torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(value) for value in values]))
 
@@ -476,6 +482,7 @@ def admm_l2(
             status = ADMML2Status(
                 solution=x,
                 iteration_number=iteration,
+                objective=objective,
                 tau=tau_,
                 z=z,
                 u=u,
@@ -483,8 +490,6 @@ def admm_l2(
                 dual_residual=dual_residual,
                 data_fidelity=partial(data_fidelity, *x),
             )
-            if functional is not None:
-                status['objective'] = lambda *x_: data_fidelity(*x_) + functional(*a_matrix(*x_))[0]
             if callback(status) is False:
                 break
 

@@ -189,12 +189,10 @@ from mr2.algorithms.optimizers.pgd import PGDStatus
 
 def callback(optimizer_status: PGDStatus) -> None:
     """Print the value of the objective functional every 8th iteration."""
-    iteration = optimizer_status['iteration_number']
-    solution = optimizer_status['solution']
+    iteration = optimizer_status.iteration_number
+    solution = optimizer_status.solution
     if iteration % 8 == 0:
-        print(
-            f'{iteration}: {optimizer_status["objective"](*solution).item()}, stepsize: {optimizer_status["stepsize"]}'
-        )
+        print(f'{iteration}: {optimizer_status.objective(*solution).item()}, stepsize: {optimizer_status.stepsize}')
 
 
 # %% [markdown]

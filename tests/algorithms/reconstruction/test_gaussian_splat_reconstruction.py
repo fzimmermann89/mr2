@@ -18,8 +18,8 @@ def test_gaussian_fit(fully_sampled_kdata: KData, analytic: bool) -> None:
     with torch.no_grad():
         combined = recon(fully_sampled_kdata)
 
-    (first,) = history[0]['solution']
-    (last,) = history[-1]['solution']
+    (first,) = history[0].solution
+    (last,) = history[-1].solution
     assert (last - target).norm() < (first - target).norm()
     coils = IData(data=last, header=combined.header)
     (expected,) = CsmData.from_idata_walsh(coils).as_operator().H(last)
