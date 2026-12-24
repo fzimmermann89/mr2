@@ -159,3 +159,14 @@ def test_b0_informed_fourier_op_cuda(
     assert forward.is_cuda
     assert adjoint.is_cuda
     assert torch.isfinite(forward).all()
+
+
+@pytest.mark.parametrize('operator_type', [MultiFrequencyFourierOp, TimeSegmentedFourierOp])
+def test_b0_informed_fourier_op_mixed_precision(
+    operator_type: type[MultiFrequencyFourierOp] | type[TimeSegmentedFourierOp],
+) -> None:
+    """Images and readout times can have a different precision than the B0 map."""
+    b0_map = torch.linspace(-100, 100, 64).reshape(1, 8, 8)
+    operator = operator_type(FastFourierOp(), b0_map, torch.linspace(0, 0.01, 8, dtype=torch.float64))
+    u, v = RandomGenerator(0).complex128_tensor((2, 1, 1, 8, 8))
+    dotproduct_adjointness_test(operator, u, v)

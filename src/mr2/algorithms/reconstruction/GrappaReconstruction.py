@@ -176,9 +176,7 @@ class GrappaReconstruction(Reconstruction):
             raise ValueError('ACS batch dimensions must broadcast to the acquisition batches.')
         sampling_op = CartesianSamplingOp(kdata.header.encoding_matrix, kdata.traj)
         image_fourier_op = FastFourierOp(
-            dim=tuple(
-                d for d, t in zip((-3, -2, -1), kdata.traj.type_along_kzyx, strict=True) if not t & TrajType.SINGLEVALUE
-            ),
+            dim=tuple(d for d, size in zip((-3, -2, -1), kdata.header.encoding_matrix.zyx, strict=True) if size > 1),
             recon_matrix=kdata.header.recon_matrix,
             encoding_matrix=kdata.header.encoding_matrix,
         )

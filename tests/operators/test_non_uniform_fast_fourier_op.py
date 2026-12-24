@@ -537,3 +537,19 @@ def test_non_uniform_fast_fourier_op_cuda() -> None:
     operator.cpu()
     (result,) = operator(img)
     assert result.is_cpu
+
+
+@pytest.mark.parametrize('dtype', [torch.bool, torch.float64])
+def test_non_uniform_fast_fourier_op_mixed_precision(dtype: torch.dtype) -> None:
+    """Images and weights with a different precision and images with fewer dimensions are supported."""
+    kx = torch.linspace(-3.2, 3.2, 9)[None, None, None, None, :]
+    zero = torch.zeros(1, 1, 1, 1, 1)
+    operator = NonUniformFastFourierOp(('x',), (7,), (7,), KTrajectory(zero, zero, kx))
+    x = RandomGenerator(0).complex128_tensor((2, 1, 1, 7))
+    (y,) = operator(x)
+    assert y.dtype == torch.complex128
+    torch.testing.assert_close(operator.gram(x), operator.H(y), atol=1e-5, rtol=1e-5)
+
+    weight = (torch.arange(9) % 2).reshape(kx.shape).to(dtype)
+    (expected,) = operator.H(operator(x[None])[0] * weight)
+    torch.testing.assert_close(operator.toeplitz(weight)(x[None])[0], expected, atol=1e-5, rtol=1e-5)

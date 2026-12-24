@@ -246,7 +246,7 @@ class NonUniformFastFourierOp(LinearOperator, adjoint_as_backward=True):
             x = x.contiguous()
             options = _CPU_OPTIONS if x.device.type == 'cpu' else {}
             x = torch.vmap(partial(finufft_type2, upsampfac=self.oversampling, modeord=0, isign=-1, **options))(
-                self._omega, x
+                self._omega.to(x.real.dtype), x
             )
             x = x * self.scale
             shape_210 = [self._traj_broadcast_shape[i] for i in self._dimension_210]
@@ -299,7 +299,7 @@ class NonUniformFastFourierOp(LinearOperator, adjoint_as_backward=True):
                     output_shape=self._im_size,
                     **options,
                 )
-            )(self._omega, x)
+            )(self._omega.to(x.real.dtype), x)
             x = x * self.scale
 
             x = x.reshape(*unflatten_other_shape, -1, *x.shape[-len(self._direction_zyx) :])
@@ -458,7 +458,9 @@ class NonUniformFastFourierOpGramOp(LinearOperator, adjoint_as_backward=True):
         if weight is None:
             weight = torch.ones(weight_shape, device=nufft_op._omega.device, dtype=nufft_op._omega.dtype.to_real())
         else:
-            weight = weight.to(nufft_op._omega.device).broadcast_to(weight_shape)
+            if weight.is_complex():
+                raise ValueError('Only real weights are supported')
+            weight = weight.to(nufft_op._omega).broadcast_to(weight_shape)
         # We rearrange weight into (sep_dims, joint_dims, nufft_directions)
         _, permute_zyx, sep_dims_210, permute_210 = nufft_op._separate_joint_dimensions(weight.ndim)
         unpermute_zyx = torch.tensor(permute_zyx).argsort().tolist()
@@ -506,7 +508,8 @@ class NonUniformFastFourierOpGramOp(LinearOperator, adjoint_as_backward=True):
             spatial_crop[d] = slice(0, s)
 
         x = torch.fft.fftn(x, s=padded_shape, dim=self._dim)
-        x.mul_(self._kernel)
+        kernel = self._kernel.squeeze(tuple(range(max(0, self._kernel.ndim - x.ndim))))
+        x.mul_(kernel)
         x = torch.fft.ifftn(x, dim=self._dim, out=x)
         x = x[tuple(spatial_crop)]
         out = x.clone()  # clone to deallocate the larger x on exit
@@ -617,7 +620,9 @@ class SubspaceNonUniformFastFourierOpGramOp(LinearOperator, adjoint_as_backward=
         if weight is None:
             weight = torch.ones(weight_shape, device=nufft_op._omega.device, dtype=nufft_op._omega.dtype.to_real())
         else:
-            weight = weight.to(nufft_op._omega.device).broadcast_to(weight_shape)
+            if weight.is_complex():
+                raise ValueError('Only real weights are supported')
+            weight = weight.to(nufft_op._omega).broadcast_to(weight_shape)
         _, _permute_zyx, sep_dims_210, permute_210 = nufft_op._separate_joint_dimensions(weight.ndim)
         weight = weight.permute(*permute_210)
         if sep_dims_210:
