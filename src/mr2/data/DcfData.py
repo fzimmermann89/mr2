@@ -80,8 +80,8 @@ class DcfData(Dataclass):
         encoding_matrix
             Encoded matrix sizes in z, y, x. Constant coordinate directions are
             ignored. Independent sample dimensions are handled as separable
-            factors. Factors with a single direction, such as Cartesian readouts,
-            are calculated exactly with `~mr2.algorithms.dcf.dcf_1d`.
+            factors. Factors sampled on a Cartesian grid only compensate for repeated
+            samples, also if the grid is undersampled.
         n_iterations
             Number of Pipe iterations, at least one.
         oversampling
@@ -90,7 +90,7 @@ class DcfData(Dataclass):
         Notes
         -----
         See `~mr2.algorithms.dcf.dcf_pipe` for kernel, normalization and gradient
-        conventions. Each connected group of two or three coordinate directions is
+        conventions. Each connected group of non-Cartesian coordinate directions is
         normalized to its encoded volume. Singleton sample axes contribute a factor of one.
         """
         if traj.shape[-4] != 1:
@@ -108,10 +108,14 @@ class DcfData(Dataclass):
             ks = [reduce_repeat(k[index], tol=0, dim=(-3, -2, -1)) for k in coordinates]
             dcf = traj.kx.new_ones(1, 1, 1, 1)
             for axes in _trajectory_groups(ks):
-                if len(axes) == 1:  # the exact solution is known in 1D
-                    dcf = dcf * smap(dcf_1d, ks[axes[0]], 3)
+                group = torch.cat(torch.broadcast_tensors(*(ks[i] for i in axes)), dim=-4)
+                shifted = group - group.amin((-3, -2, -1), keepdim=True)
+                grid = shifted.round()
+                if shifted.allclose(grid, rtol=0, atol=traj.grid_detection_tolerance):
+                    # Cartesian: samples at different grid points do not overlap, only repeats are averaged
+                    _, inverse, counts = grid.flatten(1).unique(dim=1, return_inverse=True, return_counts=True)
+                    dcf = dcf / counts[inverse].reshape(group.shape[1:])
                 else:
-                    group = torch.cat(torch.broadcast_tensors(*(ks[i] for i in axes)), dim=-4)
                     dcf = dcf * dcf_pipe(group, [encoding_matrix.zyx[i] for i in axes], n_iterations, oversampling)
             repeats = prod(traj.shape[d] for d in (-3, -2, -1) if all(k.shape[d] == 1 for k in ks))
             results.append((dcf / repeats).expand(1, *traj.shape[-3:]))

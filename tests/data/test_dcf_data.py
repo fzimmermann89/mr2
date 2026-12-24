@@ -167,13 +167,22 @@ def test_dcf_pipe_coupled_3d() -> None:
 
     kz = torch.linspace(-4, 3, 8).reshape(1, 1, 1, 8, 1, 1)
     kx = torch.linspace(-4, 3, 8).reshape(1, 1, 1, 1, 1, 8)
-    ky = torch.stack((kz + kx, kz - kx), dim=0).squeeze(1)
+    ky = 0.9 * torch.stack((kz + kx, kz - kx), dim=0).squeeze(1)
     traj = KTrajectory(kz, ky, kx)
     result = DcfData.from_traj_pipe(traj, SpatialDimension(8, 16, 8), n_iterations=5)
     coordinates = traj.as_tensor().expand(3, *traj.shape)
     for i in range(2):
         expected = dcf_pipe(coordinates[:, i, 0, 0], (8, 16, 8), n_iterations=5)
         torch.testing.assert_close(result.data[i, 0, 0].expand_as(expected), expected)
+
+
+def test_dcf_pipe_cartesian() -> None:
+    """Cartesian samples are only weighted by their number of repeats, also if undersampled."""
+    ky = torch.tensor([-8.0, -4.0, -1.0, 0.0, 0.0, 1.0, 4.0]).reshape(1, 1, 1, 7, 1)
+    kz = torch.tensor([0.0, 2.0, 0.0, 1.0, 1.0, 0.0, 2.0]).reshape(1, 1, 1, 7, 1)
+    kx = torch.arange(-4.0, 4.0).reshape(1, 1, 1, 1, 8)
+    dcf = DcfData.from_traj_pipe(KTrajectory(kz, ky, kx), SpatialDimension(4, 16, 8)).data
+    torch.testing.assert_close(dcf[0, 0, 0, :, 0], torch.tensor([1.0, 1.0, 1.0, 0.5, 0.5, 1.0, 1.0]))
 
 
 def test_dcf_pipe_coil_axis() -> None:
@@ -190,7 +199,7 @@ def test_dcf_pipe_batch_constant_directions(device: str) -> None:
     ky = torch.cat((torch.zeros_like(kx), kx))
     kz = torch.zeros_like(kx)
     sizes = SpatialDimension(1, 8, 8)
-    batched = DcfData.from_traj_pipe(KTrajectory(kz, ky, kx), sizes).data
+    batched = DcfData.from_traj_pipe(KTrajectory(kz, ky, kx), sizes).data.expand(2, -1, -1, -1, -1)
     for index in range(2):
         single = DcfData.from_traj_pipe(KTrajectory(kz, ky[index : index + 1], kx), sizes).data
         torch.testing.assert_close(batched[index : index + 1], single)
@@ -275,7 +284,7 @@ def test_dcf_connected_directions(device: str, method: str, dense: bool) -> None
     if method == 'voronoi':
         expected = dcf_1d(kz.flatten()).reshape(kz.shape) * dcf_2d3d_voronoi(group)
     else:
-        expected = dcf_1d(kz.flatten()).reshape(kz.shape) * dcf_pipe(group, (8, 8))
+        expected = dcf_pipe(group, (8, 8))  # kz is Cartesian without repeats
     coordinates = torch.broadcast_tensors(kz, ky, kx) if dense else (kz, ky, kx)
     traj = KTrajectory(coordinates[0], coordinates[1], coordinates[2], repeat_detection_tolerance=None)
     result = (
