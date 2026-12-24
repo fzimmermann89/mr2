@@ -146,7 +146,8 @@ def pgd(
             (f_x,) = f(*x)
 
             # allow for rounding errors, but do not accept infinite values
-            if f_x.isfinite() and f_x <= quadratic_approx + 10 * torch.finfo(f_x.dtype).eps * f_x.abs():
+            rounding_error = 10 * torch.finfo(f_x.dtype).eps * torch.maximum(f_x.abs(), f_y.abs())
+            if f_x.isfinite() and f_x <= quadratic_approx + rounding_error:
                 # stepsize is ok, continue to next iteration
                 break
             stepsize *= backtrack_factor

@@ -389,9 +389,9 @@ def admm_l2(
         raise ValueError('tau must be positive finite and real')
     if functional is None and tau_.ndim != 0:
         raise ValueError('tau must be a scalar for callable split updates')
-    if stopping_criterion == 'residual':
-        if tau_.numel() != 1:
-            raise ValueError('tau must contain a single value for residual stopping')
+    if stopping_criterion == 'residual' and tau_.numel() != 1:
+        raise ValueError('tau must contain a single value for residual stopping')
+    if tau_.numel() == 1:
         tau_ = tau_.reshape(())
     inv_tau = tau_.reciprocal()
 
@@ -440,7 +440,10 @@ def admm_l2(
     def norm(values: tuple[torch.Tensor, ...]) -> torch.Tensor:
         return torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(value) for value in values]))
 
-    penalty = inv_tau * a_matrix.gram if inv_tau.numel() == 1 else a_matrix.H @ (inv_tau * a_matrix)
+    if inv_tau.ndim == 0:
+        penalty = inv_tau * a_matrix.gram
+    else:
+        penalty = a_matrix.H @ (inv_tau * a_matrix)
     h = op_matrix.gram + penalty
     op_h_b = op_matrix.H(*b_tuple)
 

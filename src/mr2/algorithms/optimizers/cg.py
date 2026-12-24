@@ -142,8 +142,9 @@ def cg(
     conjugate = direction
 
     # Continuing after the residual has reached the rounding errors would amplify them.
-    initial_norm = max(dot(v, v).real.sqrt() for v in (right_hand_side_, residual))
-    tolerance = max(tolerance, 4 * torch.finfo(initial_norm.dtype).eps * initial_norm.item())
+    initial_norm = max(dot(v, v).real.sqrt().item() for v in (right_hand_side_, residual))
+    eps = max(torch.finfo(v.dtype).eps for v in (*right_hand_side_, *residual))
+    tolerance = max(tolerance, 4 * eps * initial_norm)
 
     # dummy value. new value will be set in loop before first usage
     direction_dot_residual_old: torch.Tensor | None = None

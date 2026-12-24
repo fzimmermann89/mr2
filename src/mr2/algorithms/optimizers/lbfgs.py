@@ -82,7 +82,7 @@ def lbfgs(
     max_iterations
         maximal number of iterations
     max_evaluations
-        maximal number of evaluations of `f` per optimization step
+        maximal number of evaluations of `f`. If `None`, ``max_iterations * 5 // 4`` is used.
     tolerance_grad
         termination tolerance on first order optimality
     tolerance_change
@@ -102,6 +102,8 @@ def lbfgs(
     -------
         List of optimized parameters.
     """
+    if max_evaluations is None:
+        max_evaluations = max_iterations * 5 // 4  # same default as in PyTorch
     parameters = tuple(p.detach().clone().requires_grad_(True) for p in initial_parameters)
     optim = LBFGS(
         params=parameters,
@@ -142,8 +144,8 @@ def lbfgs(
     # Perform each iteration as a separate step to call the callback only for accepted points, not in the line search.
     state = optim.state[parameters[0]]
     for iteration in range(1, max_iterations + 1):
-        if max_evaluations is not None:  # a cached first evaluation is also counted by the optimizer
-            optim.param_groups[0]['max_eval'] = max_evaluations - evaluations + bool(evaluated)
+        # a cached first evaluation is also counted by the optimizer
+        optim.param_groups[0]['max_eval'] = max_evaluations - evaluations + bool(evaluated)
         old_objective = optim.step(closure)
         if state['n_iter'] < iteration:  # gradient is below the tolerance
             break
@@ -152,9 +154,9 @@ def lbfgs(
         )
         if callback(status) is False:
             break
-        if (status.residual - old_objective).abs() <= tolerance_change or (
-            max_evaluations is not None and evaluations >= max_evaluations
-        ):
+        objective_change = (status.residual - old_objective).abs()
+        parameter_change = (state['d'] * state['t']).abs().max()
+        if min(objective_change, parameter_change) <= tolerance_change or evaluations >= max_evaluations:
             break
 
     return tuple(p.detach() for p in parameters)

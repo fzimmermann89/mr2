@@ -10,6 +10,7 @@ from typing_extensions import Any, TypeVar, TypeVarTuple, Unpack
 from mr2.algorithms.optimizers.cg import cg
 from mr2.algorithms.optimizers.lbfgs import lbfgs
 from mr2.operators.Operator import Operator
+from mr2.utils.dot import dot
 
 ArgumentType = TypeVarTuple('ArgumentType')
 VariableType = TypeVar('VariableType', bound=tuple[torch.Tensor, ...])
@@ -95,7 +96,7 @@ class OptimizerFunction(torch.autograd.Function):
         def hvp(*v: torch.Tensor) -> tuple[torch.Tensor, ...]:
             return torch.autograd.functional.vhp(lambda *x: objective(*x)[0], solution, v=v)[1]
 
-        tolerance = 1e-6 * torch.cat([g.flatten() for g in grad_outputs]).norm().item()
+        tolerance = 1e-6 * dot(grad_outputs, grad_outputs).real.sqrt().item()
         hessian_inverse_grad = cg(hvp, grad_outputs, max_iterations=50, tolerance=tolerance)
         with torch.enable_grad():
             dobjective_dsolution = torch.autograd.grad(objective(*solution), solution, create_graph=True)
