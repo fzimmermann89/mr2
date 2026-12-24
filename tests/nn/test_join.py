@@ -158,3 +158,12 @@ def test_invalid_mode(module_class: type) -> None:
     """Test modules with invalid mode."""
     with pytest.raises(ValueError, match='mode must be one of'):
         module_class(mode='invalid_mode')
+
+
+@pytest.mark.parametrize('mode', ['crop', 'zero'])
+@pytest.mark.parametrize('dim', [-1, -3])
+def test_concat_negative_dim(mode: Literal['crop', 'zero'], dim: int) -> None:
+    """The dimension of the concatenation is not cropped or padded."""
+    x1 = RandomGenerator(seed=42).float32_tensor((1, 3, 4, 5))
+    x2 = x1.narrow(dim, 0, 2)
+    torch.testing.assert_close(Concat(dim=dim, mode=mode)(x1, x2), torch.cat((x1, x2), dim))

@@ -30,9 +30,8 @@ def get_theta(
     position = torch.stack(
         torch.meshgrid([torch.arange(s, device=device) - s // 2 for s in shape], indexing='ij'), dim=-1
     )
-    log_min = torch.log(torch.tensor(torch.pi))
-    log_max = torch.log(torch.tensor(10000.0))
-    freqs = torch.exp(torch.linspace(log_min, log_max, n_embedding_channels // (2 * position.shape[-1]), device=device))
+    # From 1 to 1/100 radians per pixel, such that neighboring and distant pixels can be distinguished
+    freqs = torch.logspace(0, -2, n_embedding_channels // (2 * position.shape[-1]), device=device)
     return rearrange(freqs * position[..., None], '... dim freqs ->... (dim freqs)')
 
 
@@ -100,7 +99,5 @@ class AxialRoPE(Module):
         if n_emb > x.shape[-1]:
             raise ValueError(f'Embedding dimension {n_emb} is larger than input dimension {x.shape[-1]}')
         (x1, x2), x_unembed = x[..., :n_emb].chunk(2, dim=-1), x[..., n_emb:]
-        result = torch.cat(
-            [x1 * theta.cos() - x2 * theta.sin(), x2 * theta.cos() + x1 * theta.sin(), x_unembed], dim=-1
-        )
-        return result
+        cos, sin = theta.cos().to(x.dtype), theta.sin().to(x.dtype)
+        return torch.cat([x1 * cos - x2 * sin, x2 * cos + x1 * sin, x_unembed], dim=-1)

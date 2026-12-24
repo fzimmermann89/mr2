@@ -123,8 +123,8 @@ class ShiftedWindowAttention(Module):
             qkv, window_shape=self.window_size, stride=self.window_size, dim=range(-self.n_dim - 1, -1)
         )
         q, k, v = rearrange(
-            windowed.flatten(-self.n_dim - 1, -2),
-            '... sequence (qkv heads channels)->qkv ... heads sequence channels',
+            windowed.flatten(-self.n_dim - 1, -2).flatten(0, -3),
+            'batch sequence (qkv heads channels)->qkv batch heads sequence channels',
             heads=self.n_heads,
             qkv=3,
         )
@@ -143,9 +143,11 @@ class ShiftedWindowAttention(Module):
             ).flatten(-self.n_dim)
             allowed = windowed_mask[..., :, None] == windowed_mask[..., None, :]
             bias = torch.where(allowed[..., None, None, :, :], bias, float('-inf'))
-        attention = torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=bias)
-        attention = rearrange(attention, '... head sequence channels->... sequence (head channels)')
-        attention = attention.unflatten(-2, windowed.shape[-self.n_dim - 1 : -1])
+            bias = bias.expand(*windowed.shape[: -self.n_dim - 1], -1, -1, -1).flatten(0, -4)
+        # Fused attention kernels require 4D inputs and a mask that is contiguous in the last dimension.
+        attention = torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=bias.contiguous())
+        attention = rearrange(attention, 'batch head sequence channels->batch sequence (head channels)')
+        attention = attention.reshape(*windowed.shape[:-1], -1)
         # The window-grid axes precede batch; interleave only grid and within-window axes.
         attention = attention.moveaxis(list(range(self.n_dim)), list(range(1, 2 * self.n_dim, 2)))
         attention = attention.reshape(x_padded.shape)

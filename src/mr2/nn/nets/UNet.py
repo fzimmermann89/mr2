@@ -202,7 +202,7 @@ class UNet(UNetBase):
     Significant differences to the vanilla UNet [UNET]_ include:
 
     - Spatial transformer blocks
-    - Convolutional downsampling, nearest neighbor upsampling
+    - Convolutional downsampling, linear upsampling
     - Residual convolution blocks with pre-act group normalization and SiLU activation
 
 
@@ -282,11 +282,11 @@ class UNet(UNetBase):
             up_blocks.append(Upsample(tuple(range(-n_dim, 0)), scale_factor=2))
 
         middle_block = Sequential(
-            ResBlock(n_dim, n_feat_next, n_feat_next, cond_dim),
-            ResBlock(n_dim, n_feat_next, n_feat_next, cond_dim),
+            ResBlock(n_dim, n_features[-1], n_features[-1], cond_dim),
+            ResBlock(n_dim, n_features[-1], n_features[-1], cond_dim),
         )
         if depth - 1 in attention_depths:
-            middle_block.insert(1, attention_block(n_feat_next))
+            middle_block.insert(1, attention_block(n_features[-1]))
         first_block = convND(n_dim)(n_channels_in, n_features[0], 3, padding=1)
         encoder = UNetEncoder(first_block, encoder_blocks, down_blocks, middle_block)
 
@@ -349,7 +349,7 @@ class AttentionGatedUNet(UNetBase):
             encoder_blocks.append(block(n_feat_old, n_feat))
             down_blocks.append(maxPoolND(n_dim)(2))
             n_feat_old = n_feat
-        middle_block = block(n_features[-2], n_features[-1])
+        middle_block = block(n_feat_old, n_features[-1])
         encoder = UNetEncoder(Identity(), encoder_blocks, down_blocks, middle_block)
 
         concat_blocks = []

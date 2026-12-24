@@ -7,6 +7,7 @@ import torch
 from torch import nn
 
 from mr2.nn.CondMixin import CondMixin, call_with_cond
+from mr2.utils.reshape import normalize_index, normalize_indices
 
 
 class PermutedBlock(CondMixin, nn.Module):
@@ -15,8 +16,13 @@ class PermutedBlock(CondMixin, nn.Module):
     apply_along_dim: tuple[int, ...]
     module: nn.Module
 
-    def __init__(self, apply_along_dim: Sequence[int], module: nn.Module, features_last: bool = False):
+    def __init__(self, apply_along_dim: Sequence[int], module: nn.Module, features_dim: int = 1):
         """Initialize the PermutedBlock.
+
+        All dimensions that are neither the feature dimension nor in `apply_along_dim` are moved to the batch.
+        Use ``features_dim=-4`` for images with shape ``(... coils z y x)``. For example,
+        ``PermutedBlock((-2, -1), net, features_dim=-4)`` applies a 2D network to all slices, and
+        ``PermutedBlock((1, -2, -1), net, features_dim=-4)`` applies a 3D network along the second, y, and x dimension.
 
         Parameters
         ----------
@@ -25,13 +31,14 @@ class PermutedBlock(CondMixin, nn.Module):
             These will be moved to the last dimensions.
         module
             Module to apply on the selected dims.
-        features_last
-            If True, the features dimension is assumed to be the last dimension, as common in transformer models.
+        features_dim
+            Index of the features dimension. If it is the last dimension, it stays the last dimension, as common in
+            transformer models. Otherwise, it is moved to the second dimension.
         """
         super().__init__()
-        self.apply_along_dim = tuple(sorted(apply_along_dim))
+        self.apply_along_dim = tuple(apply_along_dim)
         self.module = module
-        self.features_last = features_last
+        self.features_dim = features_dim
 
     def __call__(self, x: torch.Tensor, *, cond: torch.Tensor | None = None) -> torch.Tensor:
         """Apply the module along the selected dimensions.
@@ -52,27 +59,18 @@ class PermutedBlock(CondMixin, nn.Module):
 
     def forward(self, x: torch.Tensor, *, cond: torch.Tensor | None = None) -> torch.Tensor:
         """Apply the module along the selected dimensions."""
-        keep = tuple(d % x.ndim for d in self.apply_along_dim)
-        if 0 in keep:
-            raise ValueError('Batch dimension should not be in apply_along_dim.')
-        if self.features_last:
-            if x.ndim - 1 in keep:
-                raise ValueError('Features dimension should not be in apply_along_dim.')
-            batch_dim = tuple(d for d in range(1, x.ndim - 1) if d not in keep)
-            permute = (0, *batch_dim, *keep, x.ndim - 1)
-        else:
-            if 1 in keep:
-                raise ValueError('Features dimension should not be in apply_along_dim.')
-            batch_dim = tuple(d for d in range(2, x.ndim) if d not in keep)
-            permute = (0, *batch_dim, 1, *keep)
+        keep = sorted(normalize_indices(x.ndim, self.apply_along_dim))
+        features = normalize_index(x.ndim, self.features_dim)
+        if features in keep:
+            raise ValueError('Features dimension should not be in apply_along_dim.')
+        batch = [d for d in range(x.ndim) if d not in (*keep, features)]
+        if 0 in keep or not batch:
+            raise ValueError('A batch dimension is required and should not be in apply_along_dim.')
+        permute = (*batch, *keep, features) if features == x.ndim - 1 else (*batch, features, *keep)
         h = x.permute(permute)
-        batch_shape = h.shape[: 1 + len(batch_dim)]
-        h = h.flatten(0, len(batch_dim))
+        batch_shape = h.shape[: len(batch)]
+        h = h.flatten(0, len(batch) - 1)
         if cond is not None and isinstance(self.module, CondMixin) and cond.shape[0] not in (1, h.shape[0]):
             cond = cond.repeat_interleave(prod(batch_shape[1:]), dim=0)
-        h = call_with_cond(self.module, h, cond=cond)
-        h = h.unflatten(0, batch_shape)
-        permute_back = [0] * x.ndim
-        for i, p in enumerate(permute):
-            permute_back[p] = i
-        return h.permute(tuple(permute_back))
+        h = call_with_cond(self.module, h, cond=cond).unflatten(0, batch_shape)
+        return h.permute([permute.index(d) for d in range(x.ndim)])

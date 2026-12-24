@@ -5,7 +5,7 @@ from collections.abc import Sequence
 import pytest
 import torch
 from einops import rearrange
-from mr2.nn.attention.NeighborhoodSelfAttention import NeighborhoodSelfAttention
+from mr2.nn.attention.NeighborhoodSelfAttention import NeighborhoodSelfAttention, neighborhood_mask
 from mr2.utils import RandomGenerator
 from tests.conftest import maximum_python_313, minimal_torch_26
 
@@ -219,3 +219,13 @@ def test_neighborhood_attention_reference(
         rope_embed_fraction=1.0,
     ).to(device)
     torch.testing.assert_close(attention(x), neighborhood_attention_reference(attention, x, kernel_size, circular))
+
+
+@maximum_python_313
+@minimal_torch_26
+def test_neighborhood_mask_circular_dilation() -> None:
+    """The dilated neighborhood is continued at the opposite border."""
+    mask = neighborhood_mask('cpu', torch.Size([7]), 3, 2, True)
+    index = torch.arange(7)
+    neighbors = mask.mask_mod(None, None, torch.tensor(0), index)
+    torch.testing.assert_close(index[neighbors], torch.tensor([0, 2, 5]))

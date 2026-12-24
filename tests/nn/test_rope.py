@@ -34,3 +34,14 @@ def test_rope(device: torch.device) -> None:
     # other should change
     assert not torch.isclose(q_rope[..., :n_embed], q[..., :n_embed]).all()
     assert not torch.isclose(k_rope[..., :n_embed], k[..., :n_embed]).all()
+
+
+def test_rope_preserves_norm_and_dtype() -> None:
+    """The embedding is a rotation. Its rotation angles do not depend on the dtype of the features."""
+    q = RandomGenerator(seed=42).float32_tensor((1, 1, 16, 16, 32))
+    rope = AxialRoPE(embed_fraction=1.0)
+    (expected,) = rope(q)
+    torch.testing.assert_close(expected.norm(dim=-1), q.norm(dim=-1))
+    (result,) = rope(q.bfloat16())
+    assert result.dtype == torch.bfloat16
+    torch.testing.assert_close(result.float(), expected, atol=1e-2, rtol=1e-2)

@@ -105,15 +105,18 @@ def neighborhood_mask(
             kv_coord,
             strict=False,
         ):
-            masks.append((q_ % dilation_) == (kv_ % dilation_))
             kernel_dilation = kernel_ * dilation_
             window_left = kernel_dilation // 2
             window_right = (kernel_dilation // 2) + ((kernel_dilation % 2) - 1)
             if circular_:
                 left = (q_ - kv_ + input_) % input_
                 right = (kv_ - q_ + input_) % input_
-                masks.append((left <= window_left) | (right <= window_right))
+                masks.append(
+                    ((left <= window_left) & (left % dilation_ == 0))
+                    | ((right <= window_right) & (right % dilation_ == 0))
+                )
             else:
+                masks.append((q_ % dilation_) == (kv_ % dilation_))
                 center = q_.clamp(window_left, input_ - 1 - window_right)
                 left = center - kv_
                 right = kv_ - center
