@@ -32,6 +32,7 @@ class KTrajectoryPulseq(KTrajectoryCalculator):
         *,
         n_k0: int,
         encoding_matrix: SpatialDimension,
+        n_readouts: int | None = None,
         **_,
     ) -> KTrajectory:
         """Calculate trajectory from given .seq file and header information.
@@ -42,6 +43,8 @@ class KTrajectoryPulseq(KTrajectoryCalculator):
             number of samples in k0
         encoding_matrix
             encoding matrix
+        n_readouts
+            Number of retained acquisitions, used to check the ADC sample count.
 
         Returns
         -------
@@ -53,6 +56,11 @@ class KTrajectoryPulseq(KTrajectoryCalculator):
         seq = Sequence()
         seq.read(file_path=str(self.seq_path))
         k_traj_adc_numpy = seq.calculate_kspace()[0]
+        if n_readouts is not None and k_traj_adc_numpy.shape[1] != n_readouts * n_k0:
+            raise ValueError(
+                'Pulseq ADC sample count does not match the selected acquisitions. '
+                'Supply a sequence or coordinates matching the selected readouts.'
+            )
         k_traj_adc = torch.tensor(k_traj_adc_numpy, dtype=torch.float32)
         k_traj_reshaped = repeat(k_traj_adc, 'xyz (other k0) -> xyz other coils k2 k1 k0', coils=1, k2=1, k1=1, k0=n_k0)
 

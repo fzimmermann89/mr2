@@ -6,7 +6,7 @@ import ismrmrd
 import numpy as np
 import pytest
 import torch
-from mr2.data import KData, KTrajectory, SpatialDimension, read_bruker
+from mr2.data import KData, KTrajectory, SpatialDimension, detect_file_format, read_bruker
 from mr2.data.traj_calculators import KTrajectoryCartesian, KTrajectoryIsmrmrd
 
 
@@ -247,6 +247,7 @@ def test_from_file_bruker(scan: Path, raw_name: str) -> None:
     trajectory = KTrajectoryCartesian()
     expected = KData.from_ismrmrd(*read_bruker(scan), trajectory)
     for path in (scan, raw):
+        assert detect_file_format(path) == 'bruker'
         result = KData.from_file(path, trajectory)
         torch.testing.assert_close(result.data, expected.data)
         torch.testing.assert_close(result.traj.as_tensor(), expected.traj.as_tensor())

@@ -12,6 +12,7 @@ from mr2.data.IHeader import IHeader
 from mr2.data.KData import KData
 from mr2.data.KHeader import KHeader
 from mr2.data.KNoise import KNoise
+from mr2.data.kspace_io import detect_file_format
 from mr2.data.KTrajectory import KTrajectory
 from mr2.data.Rotation import Rotation
 from mr2.data.SpatialDimension import SpatialDimension
@@ -36,6 +37,7 @@ __all__ = [
     'SpatialDimension',
     'acq_filters',
     'bart',
+    'detect_file_format',
     'enums',
     'read_bruker',
     'read_twix',

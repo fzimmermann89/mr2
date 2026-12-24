@@ -1,6 +1,9 @@
 """MR noise measurements class."""
 
 from collections.abc import Callable
+from os import PathLike
+from pathlib import Path
+from typing import BinaryIO, cast
 
 import h5py
 import ismrmrd
@@ -10,10 +13,12 @@ from typing_extensions import Self
 
 from mr2.data.acq_filters import is_noise_acquisition
 from mr2.data.Dataclass import Dataclass
+from mr2.data.kspace_io import KSpaceFormat, detect_file_format, read_ismrmrd_stream
+from mr2.data.twix import read_twix
 from mr2.utils.typing import FileOrPath
 
 
-class KNoise(Dataclass):
+class KNoise(Dataclass, auto_reduce_repeats=False):
     """MR raw data / k-space data class for noise measurements."""
 
     data: torch.Tensor
@@ -21,31 +26,58 @@ class KNoise(Dataclass):
 
     @classmethod
     def from_file(
-        cls, filename: FileOrPath, dataset_idx: int = -1, acquisition_filter_criterion: Callable = is_noise_acquisition
+        cls,
+        filename: FileOrPath | BinaryIO,
+        dataset_idx: int = -1,
+        acquisition_filter_criterion: Callable[[ismrmrd.Acquisition], bool] = is_noise_acquisition,
+        *,
+        file_format: KSpaceFormat | None = None,
     ) -> Self:
-        """Load noise measurements from an MR2 or ISMRMRD HDF5 file.
+        """Load noise from MR2, Siemens Twix or ISMRMRD HDF5 and stream data.
+
+        Siemens samples are conjugated as in KData. Noise retains the full readout.
 
         Parameters
         ----------
         filename
-            Path or seekable binary file containing MR2 or ISMRMRD data.
+            Input path or binary file. Twix requires a path.
         dataset_idx
-            Index of the dataset to load (converter creates dataset, dataset_1, ...)
+            Dataset or measurement index. Defaults to the last.
         acquisition_filter_criterion
-            function which returns True if an acquisition should be included in KNoise
+            Select noise acquisitions by default.
+        file_format
+            Override detection. Use 'ismrmrd-stream' for a binary stream object.
         """
-        if cls._is_mr2_file(filename):
+        if file_format is None:
+            file_format = detect_file_format(filename)
+        if file_format == 'mr2':
             return super().from_file(filename)
-        with h5py.File(filename, 'r') as hdf5_file:
-            file = ismrmrd.file.Folder(hdf5_file)
-            ds = file[list(file.keys())[dataset_idx]]
-            acquisitions = ds.acquisitions[:]
-
-        # Read out noise measurements
-        acquisitions = [acq for acq in acquisitions if acquisition_filter_criterion(acq)]
+        if file_format == 'twix':
+            if not isinstance(filename, (str, PathLike)):
+                raise TypeError('Twix input requires a filesystem path.')
+            header, scans = read_twix(
+                Path(filename), measurement=dataset_idx, acquisition_filter_criterion=acquisition_filter_criterion
+            )
+            acquisitions = list(scans)
+        elif file_format == 'ismrmrd-stream':
+            header, acquisitions = read_ismrmrd_stream(
+                cast(str | PathLike | BinaryIO, filename), dataset_idx, acquisition_filter_criterion
+            )
+        elif file_format == 'ismrmrd-hdf5':
+            with h5py.File(filename, 'r') as hdf5_file:
+                file = ismrmrd.file.Folder(hdf5_file)
+                ds = file[list(file.keys())[dataset_idx]]
+                header = ds.header
+                acquisitions = [acq for acq in ds.acquisitions[:] if acquisition_filter_criterion(acq)]
+        else:
+            raise ValueError(f'Unsupported noise file format {file_format!r}.')
         if len(acquisitions) == 0:
             raise ValueError(f'No noise measurements found in {filename}')
         noise_data = torch.stack([torch.as_tensor(acq.data, dtype=torch.complex64) for acq in acquisitions])
+
+        system = header.acquisitionSystemInformation if header is not None else None
+        if system and (system.systemVendor or '').lower() == 'siemens':
+            noise_data = noise_data.conj_physical()
 
         # Reshape to standard dimensions
         noise_data = repeat(noise_data, '... coils k0->... coils k2 k1 k0', k1=1, k2=1)

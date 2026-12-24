@@ -1,13 +1,14 @@
 """Siemens VB and VD measurements with known samples and counters."""
 
+import io
 import struct
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
-from mr2.data import KData, read_twix
-from mr2.data.acq_filters import is_noise_acquisition
+from mr2.data import KData, KNoise, detect_file_format, read_twix
+from mr2.data.acq_filters import is_coil_calibration_acquisition, is_noise_acquisition
 from mr2.data.traj_calculators import KTrajectoryCartesian
 
 _PROTOCOL = b"""### ASCCONV BEGIN ###
@@ -23,21 +24,21 @@ alTE[0] = 1500
 """
 
 
-def make_scan(vb: bool, line: int, flags: int = 0) -> bytes:
+def make_scan(vb: bool, line: int, flags: int = 0, *, samples: int = 4, centers: tuple[int, int] = (1, 0)) -> bytes:
     """Create one two-coil readout with distinct channel values."""
     mdh = bytearray(128 if vb else 192)
-    stride = (128 if vb else 32) + 32
+    stride = (128 if vb else 32) + samples * 8
     struct.pack_into('<5I', mdh, 0, 2 * stride + (0 if vb else 192), 12, line, 400, 123)
-    struct.pack_into('<Q3H', mdh, 20 if vb else 40, flags, 4, 2, line)
-    struct.pack_into('<3H', mdh, 60 if vb else 80, 1, 1, 2)
-    struct.pack_into('<2H', mdh, 76 if vb else 96, 1, 0)
+    struct.pack_into('<Q3H', mdh, 20 if vb else 40, flags, samples, 2, line)
+    struct.pack_into('<3H', mdh, 60 if vb else 80, 1, 1, samples // 2)
+    struct.pack_into('<2H', mdh, 76 if vb else 96, *centers)
     struct.pack_into('<7f', mdh, 96 if vb else 100, 1, 2, 3, 1, 0, 0, 0)
     record = bytearray() if vb else mdh
     for channel in range(2):
         channel_header = mdh.copy() if vb else bytearray(32)
         struct.pack_into('<H', channel_header, 124 if vb else 24, channel)
         record.extend(channel_header)
-        record.extend((np.arange(4) + 10 * channel + 100 * line + 2j).astype('<c8').tobytes())
+        record.extend((np.arange(samples) + 10 * channel + 100 * line + 2j).astype('<c8').tobytes())
     return bytes(record)
 
 
@@ -70,7 +71,11 @@ def test_twix(tmp_path: Path, vb: bool) -> None:
         make_measurement(True, 1) if vb else make_raid(make_measurement(False, 0), make_measurement(False, 1))
     )
     header, acquisitions = read_twix(path)
+    assert detect_file_format(path) == 'twix'
+    assert header.encoding[0].parallelImaging.calibrationMode.value == 'embedded'
     noise, image = acquisitions
+    assert is_coil_calibration_acquisition(image)
+    torch.testing.assert_close(KNoise.from_file(path).data.squeeze(), torch.tensor(noise.data).conj())
     assert is_noise_acquisition(noise)
     assert noise.sample_time_us == pytest.approx(1e6 / 4 / 130 if vb else 1920)
     assert image.idx.kspace_encode_step_1 == 1
@@ -247,3 +252,56 @@ def test_missing_scan(tmp_path: Path) -> None:
     """Report a missing path before inferring the trajectory source."""
     with pytest.raises(FileNotFoundError):
         KData.from_file(tmp_path / 'missing.mr2')
+
+
+def test_twix_calibration(tmp_path: Path) -> None:
+    """Reference lines after the image use their own readout length and centers."""
+    path = tmp_path / 'measurement'
+    image = make_scan(False, 1)
+    reference = make_scan(False, 0, 1 << 22, samples=6, centers=(0, 2))
+    path.write_bytes(make_raid(make_preamble() + image, make_preamble() + image + reference))
+    assert detect_file_format(path) == 'twix'
+    assert read_twix(path, measurement=0)[0].encoding[0].parallelImaging is None
+    header, _ = read_twix(path)
+    assert header.encoding[0].parallelImaging.calibrationMode.value == 'separate'
+    assert KData.from_file(path, KTrajectoryCartesian()).data.shape[-1] == 2
+    calibration = KData.from_file(
+        path, KTrajectoryCartesian(), acquisition_filter_criterion=is_coil_calibration_acquisition
+    )
+    assert calibration.header.encoding_matrix.x == 4
+    torch.testing.assert_close(calibration.data[0, 0].flatten(), torch.arange(1, 5) - 2j)
+    torch.testing.assert_close(calibration.traj.kx.flatten(), torch.arange(-2, 2, dtype=torch.float32))
+    assert calibration.traj.ky.item() == 0
+    assert calibration.traj.kz.item() == -2
+    with pytest.raises(ValueError, match='No noise'):
+        KNoise.from_file(path)
+
+
+def test_twix_noise_measurement(tmp_path: Path) -> None:
+    """Select only the requested RAID entry and keep all noise samples."""
+    path = tmp_path / 'measurement'
+    path.write_bytes(make_raid(*(make_preamble() + make_scan(False, line, 1 << 25) for line in (1, 2))))
+    for idx, line in ((0, 1), (-1, 2)):
+        noise = KNoise.from_file(path, dataset_idx=idx)
+        assert noise.data.shape == (1, 2, 1, 1, 4)
+        torch.testing.assert_close(noise.data[0, 1].flatten(), torch.arange(10, 14) + 100 * line - 2j)
+
+
+def test_twix_payload_filter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Probing calibration reads no channel blocks and noise skips imaging blocks."""
+    path = tmp_path / 'measurement'
+    data = make_raid(make_measurement(False, 1))
+    path.write_bytes(data)
+    blocks = []
+
+    class Measurement(io.BytesIO):
+        def readinto(self, buffer):
+            blocks.append(self.tell())
+            return super().readinto(buffer)
+
+    monkeypatch.setattr(Path, 'open', lambda *_: Measurement(data))
+    header, _ = read_twix(path)
+    assert header.encoding[0].parallelImaging is not None
+    assert not blocks
+    KNoise.from_file(path, file_format='twix')
+    assert len(blocks) == 1

@@ -185,11 +185,17 @@ def pulseq_example_rad_seq(tmp_path_factory):
 
 def test_KTrajectoryPulseq(pulseq_example_rad_seq) -> None:
     """Test pulseq File reader with valid seq File."""
-    # TODO: Test with invalid seq file
     trajectory_calculator = KTrajectoryPulseq(seq_path=pulseq_example_rad_seq.seq_filename)
     trajectory = trajectory_calculator(
         n_k0=pulseq_example_rad_seq.n_k0, encoding_matrix=pulseq_example_rad_seq.encoding_matrix
     )
+
+    with pytest.raises(ValueError, match='Pulseq ADC sample count'):
+        trajectory_calculator(
+            n_k0=pulseq_example_rad_seq.n_k0,
+            encoding_matrix=pulseq_example_rad_seq.encoding_matrix,
+            n_readouts=1,
+        )
 
     kx_test = rearrange(pulseq_example_rad_seq.traj_analytical.kx, 'other coils k2 k1 k0 -> (other k2 k1) coils 1 1 k0')
     kx_test = kx_test * pulseq_example_rad_seq.encoding_matrix.x / (2 * kx_test.abs().max())
