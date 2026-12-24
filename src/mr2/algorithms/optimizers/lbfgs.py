@@ -30,7 +30,7 @@ def lbfgs(
     tolerance_change: float = 1e-09,
     history_size: int = 10,
     line_search_fn: Literal['strong_wolfe'] | None = 'strong_wolfe',
-    callback: Callable[[OptimizerStatus], bool | None] | None = None,
+    callback: Callable[[LBFGSStatus], bool | None] | None = None,
 ) -> tuple[torch.Tensor, ...]:
     r"""
     LBFGS for (non-linear) minimization problems.
@@ -95,7 +95,7 @@ def lbfgs(
         Function to be called after each iteration. This can be used to monitor the progress of the algorithm.
         If it returns `False`, the algorithm stops at that iteration.
         N.B. the callback is not called within the line search of LBFGS.
-        You can use the information from the `~mr2.algorithms.optimizers.OptimizerStatus`
+        You can use the information from the `LBFGSStatus`
         to display a progress bar.
 
     Returns

@@ -430,6 +430,12 @@ def admm_l2(
             tuple(predicted - measured for predicted, measured in zip(op_matrix(*values), b_tuple, strict=True))
         )
 
+    objective: Callable[..., torch.Tensor] | None = None
+    if functional is not None:
+
+        def objective(*values: torch.Tensor) -> torch.Tensor:
+            return data_fidelity(*values) + functional(*a_matrix(*values))[0]
+
     def norm(values: tuple[torch.Tensor, ...]) -> torch.Tensor:
         return torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(value) for value in values]))
 
@@ -476,9 +482,7 @@ def admm_l2(
             status = ADMML2Status(
                 solution=x,
                 iteration_number=iteration,
-                objective=None
-                if functional is None
-                else lambda *x_: data_fidelity(*x_) + functional(*a_matrix(*x_))[0],
+                objective=objective,
                 tau=tau_,
                 z=z,
                 u=u,
