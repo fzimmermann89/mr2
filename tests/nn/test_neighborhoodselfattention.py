@@ -221,6 +221,8 @@ def test_neighborhood_attention_reference(
     torch.testing.assert_close(attention(x), neighborhood_attention_reference(attention, x, kernel_size, circular))
 
 
+@maximum_python_313
+@minimal_torch_26
 def test_neighborhood_mask_circular_dilation() -> None:
     """The dilated neighborhood is continued at the opposite border."""
     mask = neighborhood_mask('cpu', torch.Size([7]), 3, 2, True)
