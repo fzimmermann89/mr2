@@ -15,12 +15,15 @@ def scale_singular_values(x: torch.Tensor, scale: Callable[[torch.Tensor], torch
 
     As :math:`U S = X V`, the result is :math:`X V \mathrm{scale}(S) V^H`. The eigendecomposition
     :math:`X^H X = V S^2 V^H` of the small gram matrix is much faster than an SVD of many matrices on the GPU.
+    It is calculated in double precision, as squaring loses the small singular values.
     """
     if x.shape[-2] < x.shape[-1]:
         return scale_singular_values(x.mH, scale).mH
+    dtype = x.dtype
+    x = x.to(torch.promote_types(dtype, torch.float64))
     s_squared, v = eigh(x.mH @ x)
     s = s_squared.clamp_min(torch.finfo(s_squared.dtype).tiny).sqrt()
-    return x @ ((v * scale(s).unsqueeze(-2)) @ v.mH)
+    return (x @ ((v * scale(s).unsqueeze(-2)) @ v.mH)).to(dtype)
 
 
 class NuclearNorm(ElementaryProximableFunctional):

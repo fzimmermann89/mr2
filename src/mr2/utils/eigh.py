@@ -22,6 +22,8 @@ def eigh(matrix: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     ----------
     .. [ISSUE] https://github.com/pytorch/pytorch/issues/192483
     """
-    broken = str(torch.version.cuda).startswith('12.6') and matrix.is_cuda and matrix.is_complex() and matrix.ndim > 2
-    values, vectors = torch.linalg.eigh(matrix.cpu() if broken else matrix)
-    return values.to(matrix.device), vectors.to(matrix.device)
+    if str(torch.version.cuda).startswith('12.6') and matrix.is_cuda and matrix.is_complex() and matrix.ndim > 2:
+        values, vectors = torch.linalg.eigh(matrix.cpu())
+        return values.to(matrix.device), vectors.to(matrix.device)
+    values, vectors = torch.linalg.eigh(matrix)
+    return values, vectors
