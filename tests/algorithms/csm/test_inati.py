@@ -2,8 +2,9 @@
 
 import pytest
 import torch
-from mr2.algorithms.csm import inati
+from mr2.algorithms.csm import espirit, inati
 from mr2.data import SpatialDimension
+from mr2.utils import RandomGenerator
 from tests import relative_image_difference
 from tests.algorithms.csm.conftest import multi_coil_image
 
@@ -38,3 +39,22 @@ def test_inati_extrapolates_to_low_signal_regions() -> None:
 
     torch.testing.assert_close(csm.abs().square().sum(dim=0).sqrt(), torch.ones(1, 16, 16))
     assert torch.isfinite(csm).all()
+
+
+@pytest.mark.parametrize('method', ['inati', 'espirit'])
+def test_csm_estimation_gradient(method: str) -> None:
+    """The gradient with respect to the coil images or the calibration data matches finite differences."""
+    x, direction = RandomGenerator(0).complex128_tensor((2, 3, 1, 9, 9))
+
+    def f(x: torch.Tensor) -> torch.Tensor:
+        if method == 'inati':
+            csm = inati(x, smoothing_width=3, n_iterations=2)
+        else:
+            csm = espirit(x, SpatialDimension(1, 9, 9), kernel_width=3, singular_value_threshold=0.65, crop_threshold=0)
+        return csm[1, 0, 4, 4].real
+
+    x.requires_grad_()
+    (gradient,) = torch.autograd.grad(f(x), x)
+    with torch.no_grad():
+        expected = (f(x + 1e-6 * direction) - f(x - 1e-6 * direction)) / 2e-6
+    torch.testing.assert_close(torch.vdot(gradient.flatten(), direction.flatten()).real, expected, atol=1e-6, rtol=1e-4)

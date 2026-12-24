@@ -5,6 +5,7 @@ from typing import Literal
 import torch
 
 from mr2.operators.Operator import Operator
+from mr2.utils.filters import uniform_filter
 from mr2.utils.reshape import unsqueeze_at
 
 
@@ -63,12 +64,9 @@ def _windowed_ncc3d(
     dims = (-3, -2, -1)
     shape = tuple(window_size if s > 1 else 1 for s in target.shape[-3:])
     window_volume = float(shape[0] * shape[1] * shape[2])
-    leading_shape = target.shape[:-3]
 
     def local_sum(tensor: torch.Tensor) -> torch.Tensor:
-        tensor = tensor.reshape(-1, 1, *tensor.shape[-3:])
-        summed = window_volume * torch.nn.functional.avg_pool3d(tensor, kernel_size=shape, stride=1)
-        return summed.reshape(*leading_shape, *summed.shape[-3:])
+        return window_volume * uniform_filter(tensor, shape, dim=(-3, -2, -1), pad_mode='none')
 
     if weight is None:
         weight_local = local_sum(target.new_ones(target.shape))

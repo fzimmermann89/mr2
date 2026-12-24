@@ -10,6 +10,7 @@ from typing import Literal
 import numpy as np
 import torch
 from einops import repeat
+from torchnd import pad_nd
 
 from mr2.utils.reshape import normalize_indices
 
@@ -70,7 +71,7 @@ def filter_separable(
         idx[d], idx[-1] = idx[-1], idx[d]
         x = x.permute(idx)
         # flatten first to allow for circular, replicate and reflection padding for arbitrary tensor size
-        x_flat = x.flatten(end_dim=-2)
+        x_flat = x.reshape(-1, x.shape[-1])
         if padding_conv == 'valid' and pad_mode != 'none':
             left_pad = (len(kernel) - 1) // 2
             right_pad = (len(kernel) - 1) - left_pad
@@ -143,13 +144,13 @@ def uniform_filter(
     x: torch.Tensor,
     width: int | Sequence[int] | torch.Tensor,
     dim: int | Sequence[int] | None = None,
-    pad_mode: Literal['constant', 'reflect', 'replicate', 'circular'] = 'constant',
+    pad_mode: Literal['constant', 'reflect', 'replicate', 'circular', 'none'] = 'constant',
     pad_value: float = 0.0,
 ) -> torch.Tensor:
     """Smooth a tensor by averaging a rectangular neighborhood.
 
     Each selected axis uses a constant kernel whose coefficients sum to one.
-    Window widths larger than the corresponding input axis are clipped to its length.
+    Window widths larger than the corresponding input axis are clipped to its length, unless `pad_mode` is 'none'.
 
     Parameters
     ----------
@@ -160,13 +161,13 @@ def uniform_filter(
     dim
         Axis or axes to filter over. If None, filters over all axes.
     pad_mode
-        Padding mode
+        Padding mode. If 'none', only windows fully inside the input are used.
     pad_value
         Padding value for pad_mode = constant
 
     Returns
     -------
-        Smoothed tensor with the same shape as the input.
+        Smoothed tensor. Has the same shape as the input unless `pad_mode` is 'none'.
     """
     if dim is None:
         dim = tuple(range(x.ndim))
@@ -175,15 +176,21 @@ def uniform_filter(
     width = torch.as_tensor(width) if np.iterable(width) else torch.tensor([width] * len(dim))
     if not torch.all(width > 0):
         raise ValueError('width must be positive.')
-    if torch.any(width % 2 != 1):
+    if pad_mode != 'none' and torch.any(width % 2 != 1):
         warnings.warn('width should be odd.', stacklevel=2)
     if len(width) != len(dim):
         raise ValueError('Must provide matching length width and dim arguments. ')
-    width = torch.minimum(width, torch.tensor(x.shape)[(dim), ...])
-
-    kernels = tuple([torch.ones(width, device=x.device) / width for width in width])
-    x_filtered = filter_separable(x, kernels, dim, pad_mode, pad_value)
-    return x_filtered
+    if not (x.is_floating_point() or x.is_complex()):
+        x = x.to(torch.get_default_dtype())
+    widths = width.tolist()
+    if pad_mode != 'none':
+        widths = [min(w, x.shape[d]) for w, d in zip(widths, dim, strict=True)]
+        pad = [p for w in widths for p in ((w - 1) // 2, w // 2)]
+        x = pad_nd(x, pad, dims=normalize_indices(x.ndim, dim), mode=pad_mode, value=pad_value)
+    for w, d in zip(widths, dim, strict=True):
+        if w > 1:
+            x = x.unfold(d, w, 1).mean(-1)
+    return x
 
 
 def gabor_filters_2d(
