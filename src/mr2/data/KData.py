@@ -51,7 +51,6 @@ from mr2.data.KTrajectory import KTrajectory
 from mr2.data.Rotation import Rotation
 from mr2.data.SpatialDimension import SpatialDimension
 from mr2.data.traj_calculators.KTrajectoryCalculator import KTrajectoryCalculator
-from mr2.data.traj_calculators.KTrajectoryCartesian import KTrajectoryCartesian
 from mr2.data.traj_calculators.KTrajectoryIsmrmrd import KTrajectoryIsmrmrd
 from mr2.data.traj_calculators.KTrajectoryPulseq import KTrajectoryPulseq
 from mr2.data.traj_calculators.KTrajectorySunflowerGoldenRpe import KTrajectorySunflowerGoldenRpe
@@ -416,7 +415,7 @@ class KData(Dataclass):
             Without a measurement timestamp or a default, datetime remains unknown.
         use_twix_centers
             Use the line and partition centers stored in each Twix acquisition's
-            user indices 5 and 6 for Cartesian trajectories.
+            user indices 5 and 6 for trajectory calculations.
         """
         if isinstance(ismrmrd_header, (str, bytes)):
             try:
@@ -494,7 +493,6 @@ class KData(Dataclass):
                 reason = f'Unknown vendor {vendor}' if vendor else 'No vendor information found'
                 warnings.warn(f'{reason}. Assuming Siemens time stamp format.', stacklevel=1)
 
-        use_twix_centers = use_twix_centers and isinstance(trajectory, KTrajectoryCartesian)
         for index, values, dimension in ((5, acq_info.idx.user5, 'line'), (6, acq_info.idx.user6, 'partition')):
             if not use_twix_centers and values.unique().numel() > 1:
                 warnings.warn(

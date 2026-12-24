@@ -4,6 +4,7 @@ from collections.abc import Callable
 from os import PathLike
 from pathlib import Path
 from typing import BinaryIO, cast
+from xml.etree import ElementTree as ET
 
 import h5py
 import ismrmrd
@@ -55,19 +56,27 @@ class KNoise(Dataclass, auto_reduce_repeats=False):
         if file_format == 'twix':
             if not isinstance(filename, (str, PathLike)):
                 raise TypeError('Twix input requires a filesystem path.')
-            header, scans = read_twix(
+            _, scans = read_twix(
                 Path(filename), measurement=dataset_idx, acquisition_filter_criterion=acquisition_filter_criterion
             )
             acquisitions = list(scans)
+            vendor: str | None = 'Siemens'
         elif file_format == 'ismrmrd-stream':
             header, acquisitions = read_ismrmrd_stream(
                 cast(str | PathLike | BinaryIO, filename), dataset_idx, acquisition_filter_criterion
             )
+            system = header.acquisitionSystemInformation
+            vendor = system.systemVendor if system else None
         elif file_format == 'ismrmrd-hdf5':
             with h5py.File(filename, 'r') as hdf5_file:
                 file = ismrmrd.file.Folder(hdf5_file)
-                ds = file[list(file.keys())[dataset_idx]]
-                header = ds.header
+                name = list(file.keys())[dataset_idx]
+                ds = file[name]
+                # Noise needs only the vendor. Older files can lack required imaging fields.
+                vendor = None
+                if ds.has_header():
+                    root = ET.fromstring(hdf5_file[name]['xml'][0])  # noqa: S314
+                    vendor = root.findtext('{*}acquisitionSystemInformation/{*}systemVendor')
                 acquisitions = [acq for acq in ds.acquisitions[:] if acquisition_filter_criterion(acq)]
         else:
             raise ValueError(f'Unsupported noise file format {file_format!r}.')
@@ -75,8 +84,7 @@ class KNoise(Dataclass, auto_reduce_repeats=False):
             raise ValueError(f'No noise measurements found in {filename}')
         noise_data = torch.stack([torch.as_tensor(acq.data, dtype=torch.complex64) for acq in acquisitions])
 
-        system = header.acquisitionSystemInformation if header is not None else None
-        if system and (system.systemVendor or '').lower() == 'siemens':
+        if (vendor or '').lower() == 'siemens':
             noise_data = noise_data.conj_physical()
 
         # Reshape to standard dimensions

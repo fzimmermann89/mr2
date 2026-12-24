@@ -169,6 +169,7 @@ def test_KData_from_file_repairs_missing_required_xml_fields(ismrmrd_cart, tmp_p
 
     kdata = KData.from_file(filename, DummyTrajectory())
 
+    torch.testing.assert_close(KNoise.from_file(filename).data, KNoise.from_file(ismrmrd_cart.filename).data)
     assert kdata.header.patient_position.value == 'HFS'
     assert kdata.header.trajectory_type is TrajectoryType.OTHER
     with h5py.File(filename, 'r') as file:
