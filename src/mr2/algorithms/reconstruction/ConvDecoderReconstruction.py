@@ -121,10 +121,8 @@ class ConvDecoderReconstruction(DirectReconstruction):
         acquisition = self.fourier_op @ self.csm_op if self.csm_op is not None else self.fourier_op
         data = kdata.data.detach()
         with torch.no_grad():
-            if self.dcf_op is None:
-                (adjoint,) = acquisition.H(data)
-            else:
-                adjoint = self._iterative_initial_value(acquisition, data)
+            adjoint_op = acquisition.H @ self.dcf_op if self.dcf_op is not None else acquisition.H
+            (adjoint,) = adjoint_op(data)
             shape = adjoint.shape
 
         if shape[-4] != 1:

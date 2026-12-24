@@ -19,9 +19,9 @@ def test_cartesian(dtype: torch.dtype, ndim: int, size: int) -> None:
 
 
 def test_cartesian_density() -> None:
-    """A uniform twofold undersampling has weight two in encoded-grid units."""
-    k = torch.arange(-16, 16, 2, dtype=torch.float32)[None]
-    torch.testing.assert_close(dcf_pipe(k, (32,)), torch.full((16,), 2.0))
+    """A uniform twofold oversampling has weight one half in encoded-grid units."""
+    k = torch.arange(-16, 16, 0.5, dtype=torch.float32)[None]
+    torch.testing.assert_close(dcf_pipe(k, (32,)), torch.full((64,), 0.5), rtol=5e-3, atol=0)
 
 
 def test_duplicates() -> None:
@@ -62,6 +62,7 @@ def test_noncartesian_psf(kind: str) -> None:
     w = dcf_pipe(k, (32, 32))
     assert w.shape == k.shape[1:]
     assert (w.isfinite() & (w > 0)).all()
+    w = w * (32**2 / w.sum())
     v = dcf_2d3d_voronoi(k)
     v = v * (32**2 / v.sum())
     psf = central_psf(k, w)
@@ -125,7 +126,7 @@ def test_periodic_coordinates(device: str) -> None:
 @pytest.mark.parametrize('device', ['cpu', pytest.param('cuda', marks=pytest.mark.cuda)])
 @pytest.mark.parametrize('dtype', [torch.float32, torch.float64])
 def test_multiple_batch_dimensions(device: str, dtype: torch.dtype) -> None:
-    """Leading batch axes preserve independent weights and their normalization."""
+    """Leading batch axes preserve independent weights."""
     radial = make_trajectory('radial').to(device=device, dtype=dtype).unsqueeze(-3)
     spiral = make_trajectory('spiral').to(device=device, dtype=dtype).reshape(2, 1, 32, 64)
     geometries = torch.stack((radial, spiral))
@@ -136,4 +137,3 @@ def test_multiple_batch_dimensions(device: str, dtype: torch.dtype) -> None:
     for i in range(2):
         for j in range(2):
             torch.testing.assert_close(result[i, j], dcf_pipe(batch[i, j], (32, 32)))
-    torch.testing.assert_close(result.sum((-3, -2, -1)), torch.full((2, 2), 32**2, device=device, dtype=dtype))

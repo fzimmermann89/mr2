@@ -176,12 +176,17 @@ def test_dcf_pipe_coupled_3d() -> None:
         torch.testing.assert_close(result.data[i, 0, 0].expand_as(expected), expected)
 
 
-def test_dcf_pipe_cartesian() -> None:
+@pytest.mark.parametrize('method', ['voronoi', 'pipe'])
+def test_dcf_cartesian(method: str) -> None:
     """Cartesian samples are only weighted by their number of repeats, also if undersampled."""
     ky = torch.tensor([-8.0, -4.0, -1.0, 0.0, 0.0, 1.0, 4.0]).reshape(1, 1, 1, 7, 1)
     kz = torch.tensor([0.0, 2.0, 0.0, 1.0, 1.0, 0.0, 2.0]).reshape(1, 1, 1, 7, 1)
     kx = torch.arange(-4.0, 4.0).reshape(1, 1, 1, 1, 8)
-    dcf = DcfData.from_traj_pipe(KTrajectory(kz, ky, kx), SpatialDimension(4, 16, 8)).data
+    traj = KTrajectory(kz, ky, kx)
+    if method == 'voronoi':
+        dcf = DcfData.from_traj_voronoi(traj).data
+    else:
+        dcf = DcfData.from_traj_pipe(traj, SpatialDimension(4, 16, 8)).data
     torch.testing.assert_close(dcf[0, 0, 0, :, 0], torch.tensor([1.0, 1.0, 1.0, 0.5, 0.5, 1.0, 1.0]))
 
 
@@ -263,7 +268,6 @@ def test_dcf_pipe_repeated_readouts(device: str, dtype: torch.dtype) -> None:
     result = DcfData.from_traj_pipe(traj, SpatialDimension(1, 1, 8)).data.expand(traj.shape)
     expected = dcf_pipe(kx, (8,)).unsqueeze(-4)
     torch.testing.assert_close(result, expected, rtol=1e-4, atol=0)
-    torch.testing.assert_close(result.sum((-3, -2, -1)), torch.full((2, 1), 8.0, dtype=dtype, device=device))
     # The same readouts arranged along a single sample axis must have the same weights.
     flat_traj = KTrajectory(zero, zero, kx.reshape(2, 1, 1, 1, 24))
     flat = DcfData.from_traj_pipe(flat_traj, SpatialDimension(1, 1, 8)).data
@@ -275,16 +279,17 @@ def test_dcf_pipe_repeated_readouts(device: str, dtype: torch.dtype) -> None:
 @pytest.mark.parametrize('dense', [False, True])
 def test_dcf_connected_directions(device: str, method: str, dense: bool) -> None:
     """A direction shared by two sample axes belongs to one coupled group."""
-    from mr2.algorithms.dcf import dcf_1d, dcf_2d3d_voronoi, dcf_pipe
+    from mr2.algorithms.dcf import dcf_2d3d_voronoi, dcf_pipe
 
     kz = torch.tensor([-2.0, 0.0, 2.0], device=device).reshape(1, 1, 3, 1, 1)
     ky = RandomGenerator(0).float32_tensor((1, 1, 1, 5, 8)).to(device)
     kx = torch.arange(-4, 4, dtype=torch.float32, device=device).reshape(1, 1, 1, 1, 8)
     group = torch.cat(torch.broadcast_tensors(ky[0], kx[0]), dim=0)
+    # kz is Cartesian without repeats
     if method == 'voronoi':
-        expected = dcf_1d(kz.flatten()).reshape(kz.shape) * dcf_2d3d_voronoi(group)
+        expected = dcf_2d3d_voronoi(group)
     else:
-        expected = dcf_pipe(group, (8, 8))  # kz is Cartesian without repeats
+        expected = dcf_pipe(group, (8, 8))
     coordinates = torch.broadcast_tensors(kz, ky, kx) if dense else (kz, ky, kx)
     traj = KTrajectory(coordinates[0], coordinates[1], coordinates[2], repeat_detection_tolerance=None)
     result = (

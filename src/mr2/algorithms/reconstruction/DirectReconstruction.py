@@ -56,7 +56,6 @@ class DirectReconstruction(Reconstruction):
         dcf
             K-space sampling density compensation. If ``'voronoi'`` or ``'pipe'``, it is calculated from the trajectory
             of `kdata` with the respective method, see `~mr2.data.DcfData`. If `None`, no compensation is performed.
-            For undersampled non-Cartesian data, the image intensity is only preserved by ``'voronoi'``.
 
         Raises
         ------
