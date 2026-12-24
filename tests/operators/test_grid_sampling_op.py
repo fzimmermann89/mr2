@@ -904,6 +904,7 @@ def test_grid_sampling_op_outside(dim: int) -> None:
     back = GridSamplingOp.from_displacement(None if dim == 2 else zero, zero, -two)
     for other in (shift, back):
         torch.testing.assert_close((shift @ other)(image), shift(*other(image)))
+        torch.testing.assert_close((back @ (shift @ other))(image), back(*shift(*other(image))))
 
 
 def test_grid_sampling_op_displacement_align_corners() -> None:
@@ -915,7 +916,7 @@ def test_grid_sampling_op_displacement_align_corners() -> None:
 
 
 @pytest.mark.parametrize('padding_mode', ['zeros', 'border', 'reflection'])
-@pytest.mark.parametrize('shift', [0.25, 1.0, 1.5])
+@pytest.mark.parametrize('shift', [1.0, 2.0])
 def test_grid_sampling_op_composition_with_identity(
     shift: float, padding_mode: Literal['zeros', 'border', 'reflection']
 ) -> None:

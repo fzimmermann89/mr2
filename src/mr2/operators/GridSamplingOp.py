@@ -465,7 +465,7 @@ class GridSamplingOp(LinearOperator):
         """Operator composition.
 
         For ``GridSamplingOp @ GridSamplingOp``, compose both grids into one sampling op.
-        With zero padding, points outside of the image stay outside.
+        With zero padding, points more than half a voxel outside of the image stay outside.
         """
         if not isinstance(other, GridSamplingOp):
             return super().__matmul__(other)
@@ -479,15 +479,14 @@ class GridSamplingOp(LinearOperator):
         if self.padding_mode != other.padding_mode:
             raise ValueError('Cannot compose GridSamplingOp with different padding_mode.')
 
-        interpolate, outside = self, torch.zeros_like(self.grid)
-        if self.padding_mode == 'zeros':  # zero is the center of the image and not outside
-            interpolate = copy(self)
-            interpolate.padding_mode = 'border'
-            size = self.grid.new_tensor(self.input_shape.zyx[::-1][:dim])
-            voxel, edge = (2 / (size - 1), torch.ones_like(size)) if self.align_corners else (2 / size, 1 - 1 / size)
-            outside = self.grid - self.grid.clamp(-edge, edge)
-            # The signal decreases to zero within one voxel. All other points are moved far away.
-            outside = torch.where(outside.abs() < 0.999 * voxel, outside, 1e3 * outside.sign())
+        def interpolate(grid: torch.Tensor) -> torch.Tensor:
+            """Interpolate the coordinates, and move points outside of the image far away for zero padding."""
+            if self.padding_mode != 'zeros':
+                return self(grid)[0]
+            border = copy(self)
+            border.padding_mode = 'border'
+            (inside,) = self(torch.ones_like(grid))
+            return torch.where(inside < 0.5, 1e3, border(grid)[0])
 
         if dim == dim_other:
             if self.input_shape.zyx[-dim:] != other.grid.shape[-dim - 1 : -1]:
@@ -496,8 +495,8 @@ class GridSamplingOp(LinearOperator):
                     f'got {other.grid.shape[-dim - 1 : -1]}.'
                 )
             # Move coordinate channels next to batch dims so we can sample the grid as an image.
-            (joint_grid_components,) = interpolate(other.grid.movedim(-1, -dim - 1))
-            joint_grid = joint_grid_components.movedim(-dim - 1, -1) + outside
+            joint_grid_components = interpolate(other.grid.movedim(-1, -dim - 1))
+            joint_grid = joint_grid_components.movedim(-dim - 1, -1)
             input_shape = other.input_shape
 
         elif dim == 3 and dim_other == 2:
@@ -511,8 +510,8 @@ class GridSamplingOp(LinearOperator):
             other_grid_components = other_grid_components.expand(
                 *other_grid_components.shape[:-3], int(self.input_shape.z), *other_grid_components.shape[-2:]
             )
-            (joint_xy_components,) = interpolate(other_grid_components)
-            joint_xy_grid = joint_xy_components.movedim(-4, -1) + outside[..., :2]
+            joint_xy_components = interpolate(other_grid_components)
+            joint_xy_grid = joint_xy_components.movedim(-4, -1)
             joint_grid = torch.stack((joint_xy_grid[..., 0], joint_xy_grid[..., 1], self.grid[..., 2]), dim=-1)
             input_shape = SpatialDimension(self.input_shape.z, other.input_shape.y, other.input_shape.x)
 
@@ -522,8 +521,8 @@ class GridSamplingOp(LinearOperator):
                     f'Cannot compose operators with mismatched shape: expected {self.input_shape.zyx[-2:]}, '
                     f'got {other.grid.shape[-3:-1]}.'
                 )
-            (joint_grid_components,) = interpolate(other.grid.movedim(-1, -4))
-            joint_grid = joint_grid_components.movedim(-4, -1) + torch.nn.functional.pad(outside.unsqueeze(-4), (0, 1))
+            joint_grid_components = interpolate(other.grid.movedim(-1, -4))
+            joint_grid = joint_grid_components.movedim(-4, -1)
             input_shape = other.input_shape
 
         else:
