@@ -140,7 +140,7 @@ class RegularizedIterativeSENSEReconstruction(DirectReconstruction):
         (right_hand_side,) = acquisition_model.H(kdata.data)
 
         if not torch.all(self.regularization_weight == 0):
-            if self.regularization_weight.numel() == 1:
+            if self.regularization_weight.ndim == 0:
                 operator = operator + self.regularization_weight * self.regularization_op.gram
             else:
                 weighted_regularization_op = self.regularization_weight * self.regularization_op

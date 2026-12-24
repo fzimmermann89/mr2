@@ -52,7 +52,7 @@ def _use_gram(
         scale = torch.tensor(1.0)
         while isinstance(functional, ScaledProximableFunctional):
             scale, functional = scale * functional.scale, functional.functional
-        match functional, [j for j, op in enumerate(row) if not isinstance(op, ZeroOp)]:
+        match functional, [j for j, op in enumerate(row) if not isinstance(op, ZeroOp) or op.keep_shape]:
             case L2NormSquared(weight=w, target=y, divide_by_n=False), [j] if scale.ndim == w.ndim == 0:
                 y = y + 0 * row[j](x[j])[0]  # the target can be a scalar or broadcasted
                 functionals[i] = scale * w.abs().square() * L2NormSquared(target=row[j].H(y)[0])
@@ -236,7 +236,7 @@ def pdhg(
         dual_stepsize_ = torch.as_tensor(dual_stepsize)
 
     dual_sum, forward, adjoint = f_sum, operator_matrix, operator_matrix.H
-    if dual_stepsize_.numel() == 1:
+    if dual_stepsize_.ndim == 0:
         dual_sum, forward, adjoint = _use_gram(f_sum, operator_matrix, initial_values)
 
     primals = initial_values

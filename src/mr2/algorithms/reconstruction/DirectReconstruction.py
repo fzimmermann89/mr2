@@ -116,6 +116,6 @@ class DirectReconstruction(Reconstruction):
         (weighted_k,) = self.dcf_op(k)
         numerator = u.abs().square().sum((-3, -2, -1), keepdim=True)
         denominator = (k.conj() * weighted_k).real.sum((-3, -2, -1), keepdim=True)
-        if self.csm_op is not None:
+        if u.shape[-4] == 1:  # coil-combined image
             denominator = denominator.sum(-4, keepdim=True)
-        return torch.where(denominator > 0, numerator / denominator, 0) * u
+        return numerator / denominator.clamp_min(torch.finfo(denominator.dtype).tiny) * u
