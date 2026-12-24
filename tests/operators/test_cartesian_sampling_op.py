@@ -15,7 +15,7 @@ from tests import (
     forward_mode_autodiff_of_linear_operator_test,
     gradient_of_linear_operator_test,
 )
-from tests.conftest import create_traj
+from tests.conftest import create_traj, minimal_torch_26
 
 AtLeast3Ints: TypeAlias = tuple[Unpack[tuple[int, ...]], int, int, int]
 
@@ -366,11 +366,22 @@ def test_batched_sampling(coordinates: list[list[float]], device: str) -> None:
 
 
 def test_cart_sampling_op_missing_batch_dimensions() -> None:
-    """The operator keeps the number of dimensions of the data and can be compiled."""
+    """The operator keeps the number of dimensions of the data."""
     k = torch.arange(-2, 2).float()[None, None, None, :, None]
     zero = torch.zeros(1, 1, 1, 1, 1)
     op = CartesianSamplingOp(SpatialDimension(1, 4, 1), KTrajectory(kz=zero, ky=k.flip(-2), kx=zero))
     x = RandomGenerator(0).complex64_tensor((3, 1, 4, 1))
-    for operator in (op, op.H, op.gram, torch.compile(op, backend='eager', fullgraph=True)):
+    for operator in (op, op.H, op.gram):
         torch.testing.assert_close(operator(x)[0], operator(x[None])[0][0])
         assert operator(x)[0].shape == x.shape
+
+
+@minimal_torch_26
+def test_cart_sampling_op_compile() -> None:
+    """The operator can be compiled without graph breaks."""
+    k = torch.arange(-2, 2).float()[None, None, None, :, None]
+    zero = torch.zeros(1, 1, 1, 1, 1)
+    op = CartesianSamplingOp(SpatialDimension(1, 4, 1), KTrajectory(kz=zero, ky=k.flip(-2), kx=zero))
+    x = RandomGenerator(0).complex64_tensor((3, 1, 4, 1))
+    compiled = torch.compile(op, backend='eager', fullgraph=True)
+    torch.testing.assert_close(compiled(x), op(x))
