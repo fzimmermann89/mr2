@@ -4,7 +4,6 @@ import copy
 import datetime
 import warnings
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
-from dataclasses import replace
 from importlib.metadata import version
 from math import prod
 from os import PathLike
@@ -145,14 +144,6 @@ class KData(Dataclass):
         from mr2.algorithms.prepare_acs import prepare_acs
 
         return prepare_acs(self, size)
-
-    def save_as_mr2(self, filepath: str | Path) -> None:
-        """Save the computed coordinates in traj, omitting runtime trajectory calculators."""
-        if isinstance(self.header.trajectory, (KTrajectoryCalculator, KTrajectoryIsmrmrd)):
-            snapshot = replace(self, header=replace(self.header, trajectory=None))
-            Dataclass.save_as_mr2(snapshot, filepath)
-        else:
-            super().save_as_mr2(filepath)
 
     @classmethod
     def from_file(
@@ -309,13 +300,13 @@ class KData(Dataclass):
         header_defaults: dict[str, object] = {}
         if isinstance(filename, (str, PathLike)):
             header_defaults['datetime'] = datetime.datetime.fromtimestamp(Path(filename).stat().st_mtime)
-        header, acquisitions = read_ismrmrd_stream(filename, dataset_idx)
+        header, acquisitions = read_ismrmrd_stream(filename, dataset_idx, acquisition_filter_criterion)
         return cls.from_ismrmrd(
             header,
             acquisitions,
             trajectory,
             header_overwrites,
-            acquisition_filter_criterion,
+            acquisition_filter_criterion=None,
             header_defaults=header_defaults,
         )
 
@@ -541,9 +532,9 @@ class KData(Dataclass):
                     n_k0=n_k0,
                     k0_center=k0_center,
                     k1_idx=header.acq_info.idx.k1,
-                    k1_center=acq_info.idx.user5 if use_twix_centers else encoding_limits.k1.center,
+                    k1_center=header.acq_info.idx.user5 if use_twix_centers else encoding_limits.k1.center,
                     k2_idx=header.acq_info.idx.k2,
-                    k2_center=acq_info.idx.user6 if use_twix_centers else encoding_limits.k2.center,
+                    k2_center=header.acq_info.idx.user6 if use_twix_centers else encoding_limits.k2.center,
                     reversed_readout_mask=reversed_readout_mask,
                     encoding_matrix=header.encoding_matrix,
                 )

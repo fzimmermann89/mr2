@@ -259,7 +259,12 @@ def test_twix_calibration(tmp_path: Path) -> None:
     path = tmp_path / 'measurement'
     image = make_scan(False, 1)
     reference = make_scan(False, 0, 1 << 22, samples=6, centers=(0, 2))
-    path.write_bytes(make_raid(make_preamble() + image, make_preamble() + image + reference))
+    protocol = _PROTOCOL.replace(b'### ASCCONV END', b'sPat.lAccelFactPE = 2\n### ASCCONV END')
+    mixed = make_preamble(protocol) + reference + make_scan(False, 1, 1 << 23)
+    path.write_bytes(make_raid(make_preamble() + image, mixed, make_preamble() + image + reference))
+    parallel = read_twix(path, measurement=1)[0].encoding[0].parallelImaging
+    assert parallel.calibrationMode.value == 'other'
+    assert parallel.accelerationFactor.kspace_encoding_step_1 == 2
     assert detect_file_format(path) == 'twix'
     assert read_twix(path, measurement=0)[0].encoding[0].parallelImaging is None
     header, _ = read_twix(path)

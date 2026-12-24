@@ -11,7 +11,7 @@ import numpy as np
 from ismrmrd import xsd
 from scipy.spatial.transform import Rotation
 
-from mr2.data.acq_filters import is_coil_calibration_acquisition, is_image_acquisition, is_noise_acquisition
+from mr2.data.acq_filters import FLAG_FILTERS, is_image_acquisition
 from mr2.data.ismrmrd_header import make_header
 
 __all__ = ['read_twix']
@@ -271,7 +271,7 @@ def is_twix_file(path: Path) -> bool:
 def acquisition_header(
     mdh: bytes, layout: TwixLayout, mask: int, samples: int, channels: int, dwell_us: float
 ) -> ismrmrd.AcquisitionHeader:
-    """Map the Siemens scan header and evaluation mask to ISMRMRD counters, flags and geometry."""
+    """Read the fields needed for scan selection and the measurement header."""
     mask_offset = layout.mask
     uid, counter, timestamp, pmu = struct.unpack_from('<4I', mdh, 4)
     acq = ismrmrd.AcquisitionHeader(
@@ -290,6 +290,13 @@ def acquisition_header(
             acq.setFlag(flag)
     if mask & _PATREFSCAN and not mask & _PATREFANDIMASCAN:
         acq.setFlag(ismrmrd.ACQ_IS_PARALLEL_CALIBRATION)
+    acq.idx.user[5:7] = struct.unpack_from('<HH', mdh, mask_offset + 56)
+    return acq
+
+
+def fill_geometry_and_counters(acq: ismrmrd.AcquisitionHeader, mdh: bytes, layout: TwixLayout) -> None:
+    """Decode counters and geometry only for selected scans."""
+    mask_offset = layout.mask
     idx = acq.idx
     (
         idx.kspace_encode_step_1,
@@ -304,7 +311,6 @@ def acquisition_header(
         *user,
     ) = struct.unpack_from('<14H', mdh, mask_offset + 12)
     idx.user[:5] = user
-    idx.user[5:7] = struct.unpack_from('<HH', mdh, mask_offset + 56)
     acq.discard_pre, acq.discard_post, acq.center_sample = struct.unpack_from('<3H', mdh, mask_offset + 40)
     if acq.discard_pre + acq.discard_post >= acq.number_of_samples:
         raise ValueError('Twix discard counts leave no samples.')
@@ -322,7 +328,6 @@ def acquisition_header(
     acq.patient_table_position[:] = (
         (0, 0, struct.unpack_from('<H', mdh, 126)[0]) if layout is _VB else struct.unpack_from('<3i', mdh, 24)
     )
-    return acq
 
 
 def noise_dwell_us(params: dict[str, str], samples: int, layout: TwixLayout) -> float:
@@ -373,17 +378,15 @@ def iter_acquisitions(
     except KeyError as exc:
         raise ValueError(f'Missing Twix protocol parameter {exc}.') from exc
 
+    # Custom predicates may need channel data. Built-in flag filters only need the header.
+    header_filter = next((f for f in FLAG_FILTERS if criterion is f), None)
     with path.open('rb') as file:
         for mdh, mask, samples, channels, data_offset in iter_mdhs(file, offset, end, layout):
-            # Skip geometry decoding as well as payloads for unrelated image scans.
-            if criterion is is_noise_acquisition and not mask & _NOISEADJSCAN:
-                continue
-            if criterion is is_coil_calibration_acquisition and not mask & (_PATREFSCAN | _PATREFANDIMASCAN):
-                continue
             sample_time = noise_dwell_us(params, samples, layout) if mask & _NOISEADJSCAN else dwell
             head = acquisition_header(mdh, layout, mask, samples, channels, sample_time)
-            if criterion is is_image_acquisition and not is_image_acquisition(head):
+            if header_filter is not None and not header_filter(head):
                 continue
+            fill_geometry_and_counters(head, mdh, layout)
             stride = layout.channel_header + samples * 8
             file.seek(data_offset)
             # A writable strided view skips channel headers without copying the samples.
@@ -392,7 +395,7 @@ def iter_acquisitions(
                 raise ValueError('Truncated Twix channel data.')
             values = np.ndarray((channels, samples), '<c8', data, layout.channel_header, (stride, 8))
             acquisition = ismrmrd.Acquisition(head=head, data=values)
-            if criterion is None or criterion(acquisition):
+            if header_filter is not None or criterion is None or criterion(acquisition):
                 yield acquisition
 
 

@@ -291,8 +291,10 @@ With no reference flags, ``parallelImaging`` is absent.
 
     noise = KNoise.from_file('meas.dat')
 
-The Cartesian reader uses each Twix readout's own centers and keeps the
-imaging grid. For Pulseq, supply coordinates specific to the selected scans.
+``KData.from_file`` uses each Twix readout's own centers and keeps the imaging
+grid. When passing the result of ``read_twix`` to ``KData.from_ismrmrd`` directly,
+set ``use_twix_centers=True`` to use the same centers. For Pulseq, supply
+coordinates specific to the selected scans.
 ``KNoise.from_file`` also accepts MR2 noise files and ISMRMRD HDF5 or streams.
 Pass ``file_format='ismrmrd-stream'`` for a binary stream object. Each flagged
 readout occupies one leading batch entry. Siemens noise samples follow the

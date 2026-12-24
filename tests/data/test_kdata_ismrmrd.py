@@ -8,7 +8,7 @@ import ismrmrd
 import ismrmrd.serialization
 import pytest
 import torch
-from mr2.data import KData, KNoise, detect_file_format
+from mr2.data import KData, KHeader, KNoise, detect_file_format
 from mr2.data.acq_filters import is_image_acquisition
 from mr2.data.traj_calculators import KTrajectoryCartesian, KTrajectoryIsmrmrd
 from mr2.data.traj_calculators.KTrajectoryCalculator import DummyTrajectory
@@ -89,7 +89,7 @@ def test_reader_parity(raw_data, tmp_path) -> None:
     assert_kdata_equal(KData.from_file(stream_path, trajectory, header_overwrites=overwrites), expected)
 
 
-@pytest.mark.parametrize('index', [0, -1])
+@pytest.mark.parametrize('index', [0, 1, -1])
 def test_multiple_measurements(raw_data, index) -> None:
     """Both index directions select the right measurement without mixing headers."""
     _, header, acquisitions = raw_data
@@ -124,20 +124,31 @@ def test_save_calculated_trajectory(raw_data, tmp_path, calculator) -> None:
     assert_kdata_equal(restored, original)
     assert restored.header.trajectory is None
     assert source is not None
+    original.header.save_as_mr2(path)
+    assert KHeader.from_file(path).trajectory is None
     assert original.header.trajectory is source
 
 
-def test_custom_filter(raw_data) -> None:
+@pytest.mark.parametrize('index', [1, -1])
+def test_custom_filter(raw_data, index) -> None:
     """Stream construction forwards a custom acquisition predicate."""
     _, header, acquisitions = raw_data
     image = next(acq for acq in acquisitions if is_image_acquisition(acq))
-    criterion = lambda acq: is_image_acquisition(acq) and acq.idx.kspace_encode_step_1 == image.idx.kspace_encode_step_1  # noqa: E731
+    calls = 0
+
+    def criterion(acq):
+        nonlocal calls
+        calls += 1
+        return is_image_acquisition(acq) and acq.idx.kspace_encode_step_1 == image.idx.kspace_encode_step_1
+
     result = KData.from_file(
-        serialize_measurements([(header, acquisitions)]),
+        serialize_measurements([(header, acquisitions)] * 2),
         DummyTrajectory(),
         acquisition_filter_criterion=criterion,
+        dataset_idx=index,
         file_format='ismrmrd-stream',
     )
+    assert calls == len(acquisitions)
     torch.testing.assert_close(result.data.flatten(), torch.as_tensor(image.data).conj().flatten())
     assert result.header.acq_info.idx.k1.item() == image.idx.kspace_encode_step_1
 

@@ -1,11 +1,13 @@
 """MR raw data / k-space data header dataclass."""
 
+import copy
 import dataclasses
 import datetime as dt
 import warnings
 from collections.abc import Mapping
 from dataclasses import field
 
+import h5py
 import ismrmrd.xsd.ismrmrdschema.ismrmrd as ismrmrdschema
 import torch
 from typing_extensions import Self
@@ -109,6 +111,15 @@ class KHeader(Dataclass):
     _misc: dict = field(default_factory=dict)
     """Dictionary with miscellaneous parameters. These parameters are for information purposes only. Reconstruction
     algorithms should not rely on them."""
+
+    def _mr2_save_to_group(self, group: h5py.Group) -> None:
+        """Omit runtime calculators. KData stores the computed coordinates in traj."""
+        if isinstance(self.trajectory, (KTrajectoryCalculator, KTrajectoryIsmrmrd)):
+            header = copy.copy(self)
+            header.trajectory = None
+            Dataclass._mr2_save_to_group(header, group)
+        else:
+            super()._mr2_save_to_group(group)
 
     @property
     def fa_degree(self) -> torch.Tensor | list[float]:

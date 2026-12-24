@@ -11,6 +11,7 @@ import h5py
 import ismrmrd
 import ismrmrd.serialization
 
+from mr2.data.acq_filters import FLAG_FILTERS
 from mr2.data.bruker import is_bruker_scan
 from mr2.data.Dataclass import Dataclass
 from mr2.data.twix import is_twix_file
@@ -80,6 +81,9 @@ def read_ismrmrd_stream(
     trailing: deque[tuple[ismrmrd.xsd.ismrmrdHeader, list[ismrmrd.Acquisition]]] = deque(
         maxlen=-dataset_idx if dataset_idx < 0 else 1
     )
+    # For negative indices the selected measurement is unknown until CLOSE.
+    # Only call custom predicates on the measurement the caller requested.
+    defer_filter = dataset_idx < 0 and criterion not in FLAG_FILTERS
     header = None
     acquisitions: list[ismrmrd.Acquisition] = []
     index = 0
@@ -95,7 +99,9 @@ def read_ismrmrd_stream(
             elif isinstance(obj, ismrmrd.Acquisition):
                 if header is None:
                     raise ValueError('ISMRMRD stream contains acquisitions before the first header.')
-                if criterion is None or criterion(obj):
+                if index < dataset_idx:
+                    continue
+                if defer_filter or criterion is None or criterion(obj):
                     acquisitions.append(obj)
         else:
             if header is not None:
@@ -104,4 +110,7 @@ def read_ismrmrd_stream(
                 raise ValueError('No ISMRMRD header found in stream.')
             if dataset_idx > index or (dataset_idx < 0 and len(trailing) < -dataset_idx):
                 raise IndexError('ISMRMRD measurement index out of range.')
-    return trailing[0]
+    header, acquisitions = trailing[0]
+    if defer_filter and criterion is not None:
+        acquisitions = list(filter(criterion, acquisitions))
+    return header, acquisitions
