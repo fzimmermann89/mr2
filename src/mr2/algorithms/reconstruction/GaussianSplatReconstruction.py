@@ -16,6 +16,7 @@ from mr2.operators import (
     FastFourierOp,
     GaussianSplatKSpaceOp,
     GaussianSplatOp,
+    IdentityOp,
     LinearOperator,
     Operator,
     SensitivityOp,
@@ -162,16 +163,17 @@ class GaussianSplatReconstruction(DirectReconstruction):
         if self.noise is not None:
             kdata = prewhiten_kspace(kdata, self.noise)
         acquisition = self.fourier_op if self.csm_op is None else self.fourier_op @ self.csm_op
-        model = (
-            GaussianSplatKSpaceOp(kdata.header.encoding_matrix, kdata.traj) if self.analytic else acquisition @ render
-        )
+        model = render
+        if self.analytic:  # the model predicts k-space, not an image
+            model = GaussianSplatKSpaceOp(kdata.header.encoding_matrix, kdata.traj)
+            acquisition = IdentityOp()
 
         with torch.no_grad():
             initial = self.direct_reconstruction(kdata, noise=False).data
             rss = torch.linalg.vector_norm(initial, dim=-4)
             scale = rss.square().mean((-3, -2, -1), keepdim=True).sqrt().clamp_min(torch.finfo(rss.dtype).eps)
             centers, widths = self._initial_geometry(rss / scale)
-            data = kdata.data / scale.unsqueeze(-4)
+            gram, (target,) = acquisition.gram, acquisition.H(kdata.data / scale.unsqueeze(-4))
 
         # Optimize in mean blob spacings and mean voxel counts per blob.
         volume = prod(initial.shape[-3:]) / self.n_gaussians
@@ -188,8 +190,9 @@ class GaussianSplatReconstruction(DirectReconstruction):
         for iteration in range(self.max_iterations):
             optimizer.zero_grad()
             (prediction,) = model(*parameters())
-            loss = (prediction - data).abs().square().sum()
-            loss.backward(inputs=variables)
+            with torch.no_grad():  # gradient of the squared error in k-space with respect to the prediction
+                gradient = 2 * (gram(prediction)[0] - target)
+            prediction.backward(gradient, inputs=variables)
             optimizer.step()
             if self.callback is not None:
                 with torch.no_grad():

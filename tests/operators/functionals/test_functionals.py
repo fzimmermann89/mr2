@@ -517,3 +517,12 @@ def test_functional_default_arguments_prox(
     (px_default,) = p_default(x)
     (px_tensor,) = p_tensor(x, sigma=torch.tensor(1.0))
     assert torch.allclose(px_default, px_tensor)
+
+
+def test_functional_prox_convex_conj_accuracy() -> None:
+    """The projection is accurate for small weights and zero if the scaled functional is zero."""
+    x = torch.tensor([100 + 75j])
+    (result,) = L1NormViewAsReal(weight=1e-6).prox_convex_conj(x, 0.25)
+    torch.testing.assert_close(result, torch.tensor([1e-6 + 1e-6j]), atol=0, rtol=1e-6)
+    (result,) = (0.0 * L1Norm()).prox_convex_conj(x, 0.25)
+    assert result == 0
