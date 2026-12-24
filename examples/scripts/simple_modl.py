@@ -128,8 +128,7 @@ class TinyMoDL(torch.nn.Module):
         for _ in range(3):
             network_image = image.squeeze(-3)
             denoised = (network_image + self.correction(network_image)).unsqueeze(-3)
-            # DC supports composed linear operators; its overloads currently name only FourierOp.
-            image = self.dc(denoised, data, acquisition)  # type: ignore[call-overload]
+            image = self.dc(denoised, data, acquisition)
         return image
 
 

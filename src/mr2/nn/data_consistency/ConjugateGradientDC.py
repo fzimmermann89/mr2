@@ -16,7 +16,9 @@ from mr2.operators.SensitivityOp import SensitivityOp
 class ConjugateGradientDC(Module):
     """Conjugate gradient data consistency."""
 
-    def __init__(self, initial_regularization_weight: torch.Tensor | float):
+    def __init__(
+        self, initial_regularization_weight: torch.Tensor | float, tolerance: float = 1e-6, max_iterations: int = 100
+    ) -> None:
         """Initialize the conjugate gradient data consistency.
 
         Parameters
@@ -24,6 +26,10 @@ class ConjugateGradientDC(Module):
         initial_regularization_weight
             Initial regularization weight. The regularization weight is a trainable parameter.
             Must be a positive scalar.
+        tolerance
+            Relative tolerance of the conjugate gradient algorithm, see `~mr2.operators.ConjugateGradientOp`.
+        max_iterations
+            Maximum number of conjugate gradient iterations.
         """
         super().__init__()
         weight = torch.as_tensor(initial_regularization_weight)
@@ -31,6 +37,8 @@ class ConjugateGradientDC(Module):
             raise ValueError('Regularization weight must be a scalar')
         if weight.item() <= 0:
             raise ValueError('Regularization weight must be positive')
+        self.tolerance = tolerance
+        self.max_iterations = max_iterations
         self.log_weight = Parameter(weight.log())
 
     @overload
@@ -38,7 +46,7 @@ class ConjugateGradientDC(Module):
         self,
         image: torch.Tensor,
         data: KData,
-        fourier_op: FourierOp | None = None,
+        fourier_op: LinearOperator | None = None,
         csm: torch.Tensor | CsmData | None = None,
     ) -> torch.Tensor: ...
 
@@ -47,7 +55,7 @@ class ConjugateGradientDC(Module):
         self,
         image: torch.Tensor,
         data: torch.Tensor,
-        fourier_op: FourierOp,
+        fourier_op: LinearOperator,
         csm: torch.Tensor | CsmData | None = None,
     ) -> torch.Tensor: ...
 
@@ -70,6 +78,8 @@ class ConjugateGradientDC(Module):
         fourier_op
             Fourier operator matching the k-space data. If None and data is provided as a `~mr2.data.KData` object,
             the Fourier operator is automatically created from the data.
+            Gradients are calculated for `image`, `data`, `csm` and the regularization weight. Tensors inside the
+            Fourier operator should not require gradients, as their gradients would be incomplete.
         csm
             Coil sensitivity maps. If provided, the result is coil-combined.
 
@@ -83,7 +93,7 @@ class ConjugateGradientDC(Module):
         self,
         image: torch.Tensor,
         data: torch.Tensor | KData,
-        fourier_op: FourierOp | None = None,
+        fourier_op: LinearOperator | None = None,
         csm: torch.Tensor | CsmData | None = None,
     ) -> torch.Tensor:
         """Apply the data consistency."""
@@ -113,6 +123,18 @@ class ConjugateGradientDC(Module):
         if csm is not None:
             (zero_filled,) = SensitivityOp(csm).adjoint(zero_filled)
 
-        cg_op = ConjugateGradientOp(operator_factory=operator_factory, rhs_factory=rhs_factory)
-        (result,) = cg_op(csm if csm is not None else torch.tensor(()), self.log_weight.exp(), zero_filled, image)
+        initial_value, _ = torch.broadcast_tensors(image.detach(), zero_filled)
+        cg_op = ConjugateGradientOp(
+            operator_factory=operator_factory,
+            rhs_factory=rhs_factory,
+            tolerance=self.tolerance,
+            max_iterations=self.max_iterations,
+        )
+        (result,) = cg_op(
+            csm if csm is not None else torch.tensor(()),
+            self.log_weight.exp(),
+            zero_filled,
+            image,
+            initial_value=(initial_value.to(torch.result_type(image, zero_filled)),),
+        )
         return result

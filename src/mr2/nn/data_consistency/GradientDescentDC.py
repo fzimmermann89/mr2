@@ -92,8 +92,9 @@ class GradientDescentDC(Module):
 
         data_ = data.data if isinstance(data, KData) else data
         stepsize = self.log_stepsize.exp()
+        gram = acquisition_operator.gram
+        (zero_filled,) = acquisition_operator.adjoint(data_)
         x = image
         for _ in range(self.n_steps):
-            residual = acquisition_operator(x)[0] - data_
-            x = x - stepsize * acquisition_operator.adjoint(residual)[0]
+            x = x - stepsize * (gram(x)[0] - zero_filled)
         return x
