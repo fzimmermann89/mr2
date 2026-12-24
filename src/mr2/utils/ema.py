@@ -44,7 +44,7 @@ class EMADict:
             old_v = self._data[key]
             if isinstance(old_v, torch.Tensor) and isinstance(value, torch.Tensor):
                 if torch.is_floating_point(old_v) or torch.is_complex(old_v):
-                    old_v.mul_(self.decay).add_(value.detach().to(old_v.device), alpha=1.0 - self.decay)
+                    old_v.lerp_(value.detach().to(old_v), 1.0 - self.decay)
                 else:
                     old_v.copy_(value)
                 return
@@ -56,6 +56,9 @@ class EMADict:
                 return
 
         if isinstance(value, torch.Tensor):
+            # Keep small updates when averaging low-precision model weights.
+            if value.dtype in (torch.float16, torch.bfloat16):
+                value = value.float()
             self._data[key] = value.detach().clone()
             return
 

@@ -203,14 +203,13 @@ def dcf_2d3d_voronoi(traj: torch.Tensor) -> torch.Tensor:
 
     if dim == 2:
         vdiagram = Voronoi(traj_extendend.transpose())
-        regions = [vdiagram.regions[r] for r in vdiagram.point_region[: -len(corner_points)]]
-        vertices = [vdiagram.vertices[region] for region in regions]
-
-        # Shoelace equation for 2D
-        def cross2d(x: np.ndarray, y: np.ndarray) -> np.ndarray:
-            return x[..., 0] * y[..., 1] - x[..., 1] * y[..., 0]
-
-        dcf = np.array([np.abs(cross2d(v[:-1], v[1:]).sum(0) + cross2d(v[-1], v[0])) / 2 for v in vertices])
+        # Each edge between two cells spans a triangle with the center of both cells.
+        start, end = vdiagram.vertices[np.asarray(vdiagram.ridge_vertices)].swapaxes(0, 1)
+        dcf = np.zeros(len(vdiagram.points))
+        for cell in vdiagram.ridge_points.T:
+            (x0, y0), (x1, y1) = (start - vdiagram.points[cell]).T, (end - vdiagram.points[cell]).T
+            dcf += np.bincount(cell, np.abs(x0 * y1 - y0 * x1) / 2, len(dcf))
+        dcf = dcf[: -len(corner_points)]
     else:
         dcf = _cell_volumes_3d(traj_extendend.transpose())[: -len(corner_points)]
 

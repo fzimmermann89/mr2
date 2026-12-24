@@ -65,8 +65,9 @@ def _prewhiten_tensor(data: torch.Tensor, knoise: KNoise) -> torch.Tensor:
 
     cholsky = torch.linalg.cholesky(noise_cov)
 
-    # solve_triangular is numerically more stable than inverting the matrix
     kdata_flat = rearrange(data, '... coils k2 k1 k0 -> ... coils (k2 k1 k0)')
-    whitened = torch.linalg.solve_triangular(cholsky, kdata_flat, upper=False)
+    # Solving for the small whitening matrix first avoids a slow triangular solve for many samples on the GPU
+    identity = torch.eye(cholsky.shape[-1], dtype=cholsky.dtype, device=cholsky.device)
+    whitened = torch.linalg.solve_triangular(cholsky, identity, upper=False) @ kdata_flat.to(cholsky.dtype)
     whitened = rearrange(whitened, '... coil (k2 k1 k0) -> ... coil k2 k1 k0', **parse_shape(data, '... k2 k1 k0'))
     return whitened

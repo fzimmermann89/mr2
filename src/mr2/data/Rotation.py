@@ -1279,7 +1279,7 @@ class Rotation(torch.nn.Module, Iterable['Rotation']):
             vectors_tensor = vectors_tensor.to(dtype=dtype)
 
         try:
-            result = (matrix @ vectors_tensor.unsqueeze(-1)).squeeze(-1)
+            result = torch.einsum('...ij,...j->...i', matrix, vectors_tensor)
         except RuntimeError:
             raise ValueError(
                 f'The batch-shape of the rotation, {list(matrix.shape[:-2])}, '
