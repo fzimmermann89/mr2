@@ -228,7 +228,8 @@ class LinearOperator(Operator[torch.Tensor, tuple[torch.Tensor]]):
                 break
 
             # normalize vector
-            norm = vector_norm(1.0 * vector_new, dim=dim, keepdim=True)  # ZeroOp returns an integer
+            vector_new = vector_new.to(torch.result_type(vector, vector_new))  # ZeroOp returns an integer
+            norm = vector_norm(vector_new, dim=dim, keepdim=True)
             vector = vector_new / torch.where(norm == 0, 1, norm)
             op_norm_old = op_norm
 
@@ -609,12 +610,12 @@ class LinearOperatorElementwiseProductRight(LinearOperator):
     @property
     def gram(self) -> LinearOperator:
         """Gram Operator."""
-        # The product of the factors is not calculated here, as the gram would be outdated if the scalar is trained.
         if isinstance(self._scalar, torch.Tensor):
             if self._scalar.numel() > 1:
                 # only scalars can be moved outside the linear operator
-                return self._operator.H @ (self._scalar.conj() * (self._scalar * self._operator))
-            return self._scalar.conj() * (self._scalar * self._operator.gram)
+                return super().gram
+            # The factor is not calculated here, as the gram would be outdated if the scalar is trained.
+            return (self._scalar * mr2.operators.IdentityOp()).H @ (self._scalar * self._operator.gram)
         return self._scalar.conjugate() * self._scalar * self._operator.gram
 
 
@@ -675,8 +676,7 @@ class LinearOperatorElementwiseProductLeft(LinearOperator):
     @property
     def gram(self) -> LinearOperator:
         """Gram Operator."""
-        conj = self._scalar.conj() if isinstance(self._scalar, torch.Tensor) else self._scalar.conjugate()
-        return conj * self._operator.gram * self._scalar
+        return (mr2.operators.IdentityOp() * self._scalar).H @ (self._operator.gram * self._scalar)
 
 
 class AdjointLinearOperator(LinearOperator):

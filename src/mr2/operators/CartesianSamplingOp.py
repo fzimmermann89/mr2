@@ -43,7 +43,6 @@ class CartesianSamplingOp(LinearOperator):
         sorted_grid_shape = SpatialDimension.from_xyz(encoding_matrix)
 
         # Cache as these might take some time to compute
-        traj_type_kzyx = traj.type_along_kzyx
         traj_device = traj.device
         ktraj_tensor = traj.as_tensor()
 
@@ -51,7 +50,11 @@ class CartesianSamplingOp(LinearOperator):
         # in it and the shape of data will remain.
         # only dimensions on a cartesian grid will be reordered.
         # The device of the input trajectory is matched.
-        if traj_type_kzyx[-1] & TrajType.ONGRID and sorted_grid_shape.x > 1:  # kx
+        sort_z, sort_y, sort_x = (
+            type_ & TrajType.ONGRID and not (type_ & TrajType.SINGLEVALUE and size == 1)
+            for type_, size in zip(traj.type_along_kzyx, encoding_matrix.zyx, strict=True)
+        )
+        if sort_x:
             kx_idx = ktraj_tensor[-1, ...].round().to(dtype=torch.int64) + sorted_grid_shape.x // 2
         else:
             sorted_grid_shape.x = ktraj_tensor.shape[-1]
@@ -64,7 +67,7 @@ class CartesianSamplingOp(LinearOperator):
                 k1=1,
             )
 
-        if traj_type_kzyx[-2] & TrajType.ONGRID and sorted_grid_shape.y > 1:  # ky
+        if sort_y:
             ky_idx = ktraj_tensor[-2, ...].round().to(dtype=torch.int64) + sorted_grid_shape.y // 2
         else:
             sorted_grid_shape.y = ktraj_tensor.shape[-2]
@@ -77,7 +80,7 @@ class CartesianSamplingOp(LinearOperator):
                 k0=1,
             )
 
-        if traj_type_kzyx[-3] & TrajType.ONGRID and sorted_grid_shape.z > 1:  # kz
+        if sort_z:
             kz_idx = ktraj_tensor[-3, ...].round().to(dtype=torch.int64) + sorted_grid_shape.z // 2
         else:
             sorted_grid_shape.z = ktraj_tensor.shape[-3]
