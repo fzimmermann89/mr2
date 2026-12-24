@@ -83,6 +83,7 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
         dcf
             K-space sampling density compensation. If ``'voronoi'`` or ``'pipe'``, calculated from `kdata`.
             Only used for the sensitivity maps and to calculate a starting estimate for PDHG.
+            If `None`, no compensation is performed and PDHG starts from zeros.
         max_iterations
             Maximum number of PDHG iterations
         tolerance

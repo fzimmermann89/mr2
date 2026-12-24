@@ -111,7 +111,7 @@ class DcfData(Dataclass):
                 group = torch.cat(torch.broadcast_tensors(*(ks[i] for i in axes)), dim=-4)
                 shifted = group - group.amin((-3, -2, -1), keepdim=True)
                 grid = shifted.round()
-                if shifted.allclose(grid, rtol=0, atol=traj.grid_detection_tolerance):
+                if shifted.allclose(grid, rtol=0, atol=2 * traj.grid_detection_tolerance):  # difference of two samples
                     # Cartesian: samples at different grid points do not overlap, only repeats are averaged
                     _, inverse, counts = grid.flatten(1).unique(dim=1, return_inverse=True, return_counts=True)
                     dcf = dcf / counts[inverse].reshape(group.shape[1:])

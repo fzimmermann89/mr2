@@ -76,6 +76,7 @@ class ConvDecoderReconstruction(DirectReconstruction):
         dcf
             Density compensation for sensitivity estimation and intensity scaling,
             not loss weighting. If ``'voronoi'`` or ``'pipe'``, calculated from `kdata`.
+            If `None`, no compensation is performed.
         max_iterations
             Finite number of Adam updates. Zero returns the initial generator output.
         learning_rate
@@ -120,8 +121,10 @@ class ConvDecoderReconstruction(DirectReconstruction):
         acquisition = self.fourier_op @ self.csm_op if self.csm_op is not None else self.fourier_op
         data = kdata.data.detach()
         with torch.no_grad():
-            adjoint_op = acquisition.H @ self.dcf_op if self.dcf_op is not None else acquisition.H
-            (adjoint,) = adjoint_op(data)
+            if self.dcf_op is None:
+                (adjoint,) = acquisition.H(data)
+            else:
+                adjoint = self._iterative_initial_value(acquisition, data)
             shape = adjoint.shape
 
         if shape[-4] != 1:

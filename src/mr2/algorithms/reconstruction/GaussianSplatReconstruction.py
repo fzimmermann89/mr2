@@ -69,6 +69,7 @@ class GaussianSplatReconstruction(DirectReconstruction):
             Noise data for prewhitening.
         dcf
             Density compensation used only for initialization. If ``'voronoi'`` or ``'pipe'``, calculated from `kdata`.
+            If `None`, no compensation is performed.
         analytic
             Evaluate `~mr2.operators.GaussianSplatKSpaceOp` on a separable trajectory.
             Render the fitted spectrum on the full encoding grid with an inverse FFT.

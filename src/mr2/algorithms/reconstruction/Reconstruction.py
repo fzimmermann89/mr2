@@ -26,8 +26,8 @@ class Reconstruction(TensorAttributeMixin, torch.nn.Module, ABC):
     dcf_op: DensityCompensationOp | None
     """Density Compensation Operator."""
 
-    dcf_method: Literal['voronoi', 'pipe'] = 'voronoi'
-    """Method used to calculate the density compensation from a trajectory."""
+    dcf_method: Literal['voronoi', 'pipe'] | None = 'voronoi'
+    """Method used to calculate the density compensation from a trajectory. If `None`, no compensation is performed."""
 
     csm_op: SensitivityOp | None
     """Coil Sensitivity Operator."""
@@ -72,12 +72,13 @@ class Reconstruction(TensorAttributeMixin, torch.nn.Module, ABC):
         """
         match self.dcf_method:
             case 'voronoi':
-                dcf = DcfData.from_traj_voronoi(kdata.traj)
+                self.dcf_op = DcfData.from_traj_voronoi(kdata.traj).as_operator()
             case 'pipe':
-                dcf = DcfData.from_traj_pipe(kdata.traj, kdata.header.encoding_matrix)
+                self.dcf_op = DcfData.from_traj_pipe(kdata.traj, kdata.header.encoding_matrix).as_operator()
+            case None:
+                self.dcf_op = None
             case _:
                 raise ValueError(f'Unknown density compensation method {self.dcf_method}.')
-        self.dcf_op = dcf.as_operator()
         return self
 
     def recalculate_csm(
