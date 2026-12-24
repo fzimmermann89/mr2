@@ -1941,6 +1941,7 @@ def test_concatenate_negative_dim() -> None:
     assert first.concatenate(second, dim=-1).approx_equal(first.concatenate(second, dim=1)).all()
 
 
+@pytest.mark.filterwarnings('ignore:Optimal rotation')  # the mirrored vectors have no unique solution
 def test_align_vectors_degenerate() -> None:
     """The result is a proper rotation with correct residual for opposite, mirrored, and scaled vectors."""
     identity = torch.eye(3)

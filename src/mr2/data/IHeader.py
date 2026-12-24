@@ -315,7 +315,7 @@ class IHeader(Dataclass):
                 if is_3d:
                     values = values[:1]
                 elif expand_frames and len(values) == 1:  # one value for all frames
-                    values = values * int(ds.get('NumberOfFrames', 1))
+                    values = values * int(ds.get('NumberOfFrames') or 1)
                 result.extend(values)
             return result
 
@@ -345,7 +345,10 @@ class IHeader(Dataclass):
             )
 
         # Get dicom position: Pixel with index (0, 0, 0) for (x, y, z), i.e. voxel center in the upper left corner
-        if positions := get_items(dataset, 'ImagePositionPatient', lambda x: [np.float32(val) for val in x]):
+        positions = get_items(dataset, 'ImagePositionPatient', lambda x: [np.float32(val) for val in x])
+        if not is_3d:  # a file can have one position for all frames
+            positions = get_values('ImagePositionPatient', lambda x: [np.float32(val) for val in x], True)
+        if positions:
             dcm_position = SpatialDimension.from_array_xyz(positions)
             # Get shift and apply orientation
             n_rows = get_items(dataset, 'Rows', int)[0]

@@ -341,7 +341,7 @@ class IData(Dataclass):
         mr_acquisition_type = '3D' if self.data.shape[-3] > 1 else '2D'
         frame_dimension = next((i for i in range(-3, -len(self.data.shape) - 1, -1) if self.data.shape[i] > 1), -3)
         number_of_frames = self.data.shape[frame_dimension]
-        dcm_idata = self.detach().cpu().swapdims(frame_dimension, -3)
+        dcm_idata = self.cpu().swapdims(frame_dimension, -3)
         max_value = dcm_idata.data.abs().max().item() or 1.0  # the same for all files to keep the contrast
 
         # Metadata
@@ -382,10 +382,10 @@ class IData(Dataclass):
                 if dcm_frame_idata.header.shape.numel() != 1:
                     raise ValueError('Only single image can be saved as a frame.')
                 directions = dcm_frame_idata.header.orientation[0].as_directions()
-                readout_direction = torch.stack(directions[2].zyx[::-1]).squeeze().numpy()
-                phase_direction = torch.stack(directions[1].zyx[::-1]).squeeze().numpy()
-                slice_direction = torch.stack(directions[0].zyx[::-1]).squeeze().numpy()
-                position = torch.stack(dcm_frame_idata.header.position.zyx[::-1]).squeeze().numpy()
+                readout_direction = torch.stack(directions[2].zyx[::-1]).squeeze().numpy(force=True)
+                phase_direction = torch.stack(directions[1].zyx[::-1]).squeeze().numpy(force=True)
+                slice_direction = torch.stack(directions[0].zyx[::-1]).squeeze().numpy(force=True)
+                position = torch.stack(dcm_frame_idata.header.position.zyx[::-1]).squeeze().numpy(force=True)
 
                 image_position_patient = (
                     position
@@ -401,7 +401,7 @@ class IData(Dataclass):
                     image_position_patient += np.squeeze(
                         torch.stack(
                             (dcm_frame_idata.header.patient_table_position - reference_patient_table_position).zyx[::-1]
-                        ).numpy()
+                        ).numpy(force=True)
                     )
                 position_ds = Dataset()
                 position_ds.ImagePositionPatient = m_to_mm(image_position_patient.tolist())
@@ -456,7 +456,7 @@ class IData(Dataclass):
                 dataset.PerFrameFunctionalGroupsSequence.append(frame_info)
 
             # (frames, rows, columns) for multi-frame grayscale data
-            pixel_data = dcm_file_idata.data.abs().numpy()
+            pixel_data = dcm_file_idata.data.abs().numpy(force=True)
             pixel_data = pixel_data / max_value * (2**16 - 1) if normalize_data else pixel_data
             pixel_data = (pixel_data - rescale_intercept) / rescale_slope
             pixel_data = rearrange(pixel_data, '... frames y x -> (... frames) x y')

@@ -317,7 +317,7 @@ def _align_vectors(
         a_primary, b_primary = F.normalize(a_primary, dim=0), F.normalize(b_primary, dim=0)
         cross = torch.linalg.cross(b_primary, a_primary, dim=0)
         angle = torch.atan2(vector_norm(cross), torch.dot(a_primary, b_primary))
-        if vector_norm(cross) < torch.finfo(cross.dtype).eps and angle > torch.pi / 2:
+        if vector_norm(cross) < 1e-8 and angle > torch.pi / 2:  # antiparallel, any perpendicular axis
             basis = torch.eye(3, device=a.device, dtype=a.dtype)[a_primary.abs().argmin()]
             cross = torch.linalg.cross(a_primary, basis)
         rot_primary = _axisangle_to_matrix(cross, angle)
@@ -345,13 +345,13 @@ def _align_vectors(
 
     corr_mat = torch.einsum('i j, i k, i -> j k', a, b, weights)
     u, s, vt = cast(tuple[torch.Tensor, torch.Tensor, torch.Tensor], torch.linalg.svd(corr_mat))
-    if s[1] + s[2] < 1e-16 * s[0]:
-        warnings.warn('Optimal rotation is not uniquely or poorly defined for the given sets of vectors.', stacklevel=2)
-
     if (u @ vt).det() < 0 and not allow_improper:
         signs = s.new_tensor([1, 1, -1])
         u = u * signs
         s = s * signs
+
+    if s[1] + s[2] < 1e-16 * s[0]:
+        warnings.warn('Optimal rotation is not uniquely or poorly defined for the given sets of vectors.', stacklevel=2)
 
     rot_optimal = (u @ vt).to(dtype)
     rssd = ((weights * (b**2 + a**2).sum(dim=1)).sum() - 2 * s.sum()).clamp_min(0.0).sqrt().to(dtype)
@@ -797,6 +797,8 @@ class Rotation(torch.nn.Module, Iterable['Rotation']):
         seq = seq.lower()
 
         angles = torch.as_tensor(angles)
+        if angles.is_complex():
+            raise ValueError('Angles should be real numbers.')
         if not angles.is_floating_point():
             angles = angles.to(torch.get_default_dtype())
         if degrees:
@@ -1536,7 +1538,7 @@ class Rotation(torch.nn.Module, Iterable['Rotation']):
             else:
                 return self.__class__(self._quaternions, inversion=self._is_improper, copy=True)
         elif math.isclose(round(n), n) and round(n) % 2:
-            improper: torch.Tensor | bool = self._is_improper[0] if self._single else self._is_improper
+            improper: torch.Tensor | bool = self._is_improper[0] if self._single else self._is_improper.clone()
         else:
             improper = False
 
