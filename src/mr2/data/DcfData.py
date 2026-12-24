@@ -1,9 +1,7 @@
 """Density compensation data (DcfData) class."""
 
-from collections.abc import Sequence
-from functools import reduce
-from itertools import product
-from math import isfinite, prod
+from collections.abc import Callable, Sequence
+from math import isfinite
 from os import PathLike
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -27,6 +25,37 @@ if TYPE_CHECKING:
     from mr2.operators.DensityCompensationOp import DensityCompensationOp
 
 
+def _separable_dcf(
+    traj: KTrajectory, dcf_function: Callable[[torch.Tensor, tuple[int, ...]], torch.Tensor]
+) -> torch.Tensor:
+    """Calculate the density compensation as a product over independent directions.
+
+    In a stack of stars, for example, the partitions along kz are independent of the spokes in the (ky, kx) plane.
+
+    Samples at different points of a Cartesian grid do not overlap. Thus, Cartesian directions only need
+    a compensation for repeated samples, also if they are undersampled. For all other directions, `dcf_function` is
+    called with the positions `(directions, k2, k1, k0)` and the indices of the directions in (kz, ky, kx).
+    """
+
+    def single_dcf(positions: torch.Tensor) -> torch.Tensor:
+        ks = [reduce_repeat(k, tol=0) for k in positions]
+        dcf = positions.new_ones(1, 1, 1)
+        for directions in _trajectory_groups(ks):
+            k = torch.stack(torch.broadcast_tensors(*(ks[i] for i in directions)))
+            shifted = k - k.amin((-3, -2, -1), keepdim=True)
+            grid = shifted.round()
+            if shifted.allclose(grid, rtol=0, atol=2 * traj.grid_detection_tolerance):
+                _, inverse, repeats = grid.flatten(1).unique(dim=1, return_inverse=True, return_counts=True)
+                dcf = dcf / repeats[inverse].reshape(k.shape[1:])
+            else:
+                dcf = dcf * dcf_function(k, directions)
+        # Axes along which no direction changes are repeats of the same samples
+        n_repeats = positions[0].numel() / torch.broadcast_shapes(*(k.shape for k in ks)).numel()
+        return (dcf / n_repeats).expand(positions.shape[1:])
+
+    return smap(single_dcf, traj.as_tensor(stack_dim=-4).detach(), 4)
+
+
 class DcfData(Dataclass):
     """Density compensation data (DcfData) class."""
 
@@ -37,29 +66,21 @@ class DcfData(Dataclass):
     def from_traj_voronoi(cls, traj: KTrajectory) -> Self:
         """Calculate dcf using voronoi approach for 2D or 3D trajectories.
 
+        Cartesian directions only compensate for repeated samples, also if they are undersampled.
+
         Parameters
         ----------
         traj
             Trajectory to calculate the density compensation for. Can be broadcasted or dense.
         """
-        dcfs = []
 
-        ks = [reduce_repeat(k, tol=0, dim=(-3, -2, -1)) for k in (traj.kz, traj.ky, traj.kx)]
-        for axes in _trajectory_groups(ks):
-            if len(axes) == 1:
-                dcfs.append(smap(dcf_1d, ks[axes[0]], 3))
+        def voronoi(k: torch.Tensor, _: tuple[int, ...]) -> torch.Tensor:
+            if len(k) == 1:
+                return dcf_1d(k[0])
             else:
-                group = torch.stack(torch.broadcast_tensors(*(ks[i] for i in axes)), dim=-4)
-                dcfs.append(smap(dcf_2d3d_voronoi, group, 4))
+                return dcf_2d3d_voronoi(k)
 
-        if dcfs:
-            # Multiply all dcfs together
-            dcf = reduce(torch.mul, dcfs)
-        else:
-            # Edgecase: Only singleton spatial dimensions
-            dcf = traj.kx.new_ones((*traj.shape[:-4], 1, 1, 1, 1))
-
-        return cls(data=dcf)
+        return cls(data=_separable_dcf(traj, voronoi))
 
     @classmethod
     def from_traj_pipe(
@@ -80,7 +101,8 @@ class DcfData(Dataclass):
         encoding_matrix
             Encoded matrix sizes in z, y, x. Constant coordinate directions are
             ignored. Independent sample dimensions are handled as separable
-            factors, including Cartesian readouts in mixed trajectories.
+            factors. Cartesian directions only compensate for repeated samples, also if
+            they are undersampled.
         n_iterations
             Number of Pipe iterations, at least one.
         oversampling
@@ -89,8 +111,7 @@ class DcfData(Dataclass):
         Notes
         -----
         See `~mr2.algorithms.dcf.dcf_pipe` for kernel, normalization and gradient
-        conventions. Each connected group of coordinate directions is normalized
-        to its encoded volume. Singleton sample axes contribute a factor of one.
+        conventions. Singleton sample axes contribute a factor of one.
         """
         if traj.shape[-4] != 1:
             raise ValueError('Pipe DCF requires a singleton trajectory coil dimension.')
@@ -101,17 +122,10 @@ class DcfData(Dataclass):
         if any(not k.isfinite().all() for k in (traj.kz, traj.ky, traj.kx)):
             raise ValueError('traj must contain finite coordinates.')
 
-        coordinates = torch.broadcast_tensors(traj.kz.detach(), traj.ky.detach(), traj.kx.detach())
-        results = []
-        for index in product(*(range(size) for size in traj.shape[:-4])):
-            ks = [reduce_repeat(k[index], tol=0, dim=(-3, -2, -1)) for k in coordinates]
-            dcf = traj.kx.new_ones(1, 1, 1, 1)
-            for axes in _trajectory_groups(ks):
-                group = torch.cat(torch.broadcast_tensors(*(ks[i] for i in axes)), dim=-4)
-                dcf = dcf * dcf_pipe(group, [encoding_matrix.zyx[i] for i in axes], n_iterations, oversampling)
-            repeats = prod(traj.shape[d] for d in (-3, -2, -1) if all(k.shape[d] == 1 for k in ks))
-            results.append((dcf / repeats).expand(1, *traj.shape[-3:]))
-        return cls(data=torch.stack(results).reshape(traj.shape))
+        def pipe(k: torch.Tensor, directions: tuple[int, ...]) -> torch.Tensor:
+            return dcf_pipe(k, [encoding_matrix.zyx[i] for i in directions], n_iterations, oversampling)
+
+        return cls(data=_separable_dcf(traj, pipe))
 
     @classmethod
     def from_file(cls, filename: FileOrPath, *, other_dims: Sequence[BartDimension] | None = None) -> Self:

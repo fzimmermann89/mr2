@@ -1,6 +1,7 @@
 """Plug-and-play reconstruction using ADMM with a callable split update."""
 
 from collections.abc import Callable
+from typing import Literal
 
 import torch
 
@@ -26,8 +27,8 @@ class PlugAndPlayReconstruction(DirectReconstruction):
     reconstruction, including density compensation if available, without an
     additional normalization. Choose denoiser strength for the reconstruction's
     complex image convention and intensity scale.
-    Density compensation only affects initialization. An arbitrary denoiser
-    need not define a regularization objective or guarantee convergence.
+    Density compensation only affects the initialization and the sensitivity maps.
+    An arbitrary denoiser need not define a regularization objective or guarantee convergence.
 
     Based on the reconstruction proposed in PTB-MR/mrpro PR #1013.
     """
@@ -46,7 +47,7 @@ class PlugAndPlayReconstruction(DirectReconstruction):
         fourier_op: LinearOperator | None = None,
         csm: Callable[[IData], CsmData] | CsmData | SensitivityOp | None = CsmData.from_idata_walsh,
         noise: KNoise | None = None,
-        dcf: DcfData | DensityCompensationOp | None = None,
+        dcf: DcfData | DensityCompensationOp | Literal['voronoi', 'pipe'] | None = 'pipe',
         *,
         denoiser: Callable[[torch.Tensor], torch.Tensor],
         tau: float | torch.Tensor,
@@ -73,8 +74,8 @@ class PlugAndPlayReconstruction(DirectReconstruction):
         noise
             Optional noise data for prewhitening, including CSM estimation.
         dcf
-            Density compensation used only for the initial adjoint reconstruction.
-            If None and kdata is provided, estimated from its trajectory.
+            Density compensation used only for the initial adjoint reconstruction and the sensitivity maps.
+            If ``'voronoi'`` or ``'pipe'``, calculated from `kdata`. If `None`, no compensation is performed.
         denoiser
             Tensor callable preserving image shape, dtype and device.
         tau

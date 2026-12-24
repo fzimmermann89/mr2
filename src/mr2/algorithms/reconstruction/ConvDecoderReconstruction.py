@@ -2,6 +2,7 @@
 
 import math
 from collections.abc import Callable
+from typing import Literal
 
 import torch
 from torch import nn
@@ -44,7 +45,7 @@ class ConvDecoderReconstruction(DirectReconstruction):
         fourier_op: LinearOperator | None = None,
         csm: Callable[[IData], CsmData] | CsmData | SensitivityOp | None = CsmData.from_idata_walsh,
         noise: KNoise | None = None,
-        dcf: DcfData | DensityCompensationOp | None = None,
+        dcf: DcfData | DensityCompensationOp | Literal['voronoi', 'pipe'] | None = 'pipe',
         *,
         max_iterations: int = 2500,
         learning_rate: float = 0.008,
@@ -74,7 +75,8 @@ class ConvDecoderReconstruction(DirectReconstruction):
             from equivalently whitened data, as for `DirectReconstruction`.
         dcf
             Density compensation for sensitivity estimation and intensity scaling,
-            not loss weighting. If omitted, estimate from `kdata`.
+            not loss weighting. If ``'voronoi'`` or ``'pipe'``, calculated from `kdata`.
+            If `None`, no compensation is performed.
         max_iterations
             Finite number of Adam updates. Zero returns the initial generator output.
         learning_rate
