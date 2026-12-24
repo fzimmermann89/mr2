@@ -54,7 +54,8 @@ class L2NormSquared(ElementaryProximableFunctional):
             Prefer calling the instance of the L2NormSquared as ``operator(x)`` over directly calling this method.
             See this PyTorch `discussion <https://discuss.pytorch.org/t/is-model-forward-x-the-same-as-model-call-x/33460/3>`_.
         """
-        value = (self.weight * (x - self.target)).abs().square()
+        diff = self.weight * (x - self.target)
+        value = (diff.conj() * diff).real
 
         if self.divide_by_n:
             return (torch.mean(value, dim=self.dim, keepdim=self.keepdim),)

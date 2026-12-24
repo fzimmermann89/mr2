@@ -14,7 +14,6 @@ from mr2.operators.DensityCompensationOp import DensityCompensationOp
 from mr2.operators.FourierOp import FourierOp
 from mr2.operators.LinearOperator import LinearOperator
 from mr2.operators.SensitivityOp import SensitivityOp
-from mr2.utils import unsqueeze_right
 
 
 class DirectReconstruction(Reconstruction):
@@ -51,6 +50,7 @@ class DirectReconstruction(Reconstruction):
             using the callable. For this, `kdata` needs also to be provided.
             For examples have a look at the `~mr2.data.CsmData` class e.g. `~mr2.data.CsmData.from_idata_walsh`
             or `~mr2.data.CsmData.from_idata_inati`.
+            If `noise` is given, provided sensitivity maps have to describe the prewhitened data.
         noise
             Noise used for prewhitening. If `None`, no prewhitening is performed
         dcf
@@ -111,12 +111,11 @@ class DirectReconstruction(Reconstruction):
             return torch.zeros_like(right_hand_side)
 
         (u,) = (acquisition_model.H @ self.dcf_op)(data)
-        (v,) = (acquisition_model.H @ self.dcf_op @ acquisition_model)(u)
-        u_flat = u.flatten(start_dim=-3)
-        v_flat = v.flatten(start_dim=-3)
-        numerator = torch.linalg.vecdot(u_flat, u_flat).real
-        denominator = torch.linalg.vecdot(v_flat, u_flat).real
-        valid = denominator > 0
-        safe_denominator = torch.where(valid, denominator, torch.ones_like(denominator))
-        scale = torch.where(valid, numerator / safe_denominator, torch.zeros_like(numerator))
-        return unsqueeze_right(scale, 3) * u
+        # Minimize the density-weighted data error of scale * u: scale = <u, u> / <Au, W Au>, as u = A^H W y
+        (k,) = acquisition_model(u)
+        (weighted_k,) = self.dcf_op(k)
+        numerator = u.abs().square().sum((-3, -2, -1), keepdim=True)
+        denominator = (k.conj() * weighted_k).real.sum((-3, -2, -1), keepdim=True)
+        if u.shape[-4] == 1:  # coil-combined image
+            denominator = denominator.sum(-4, keepdim=True)
+        return numerator / denominator.clamp_min(torch.finfo(denominator.dtype).tiny) * u

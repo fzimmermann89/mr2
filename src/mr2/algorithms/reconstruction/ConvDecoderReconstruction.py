@@ -134,6 +134,7 @@ class ConvDecoderReconstruction(DirectReconstruction):
             scale_dims = tuple(range(-max(3, n_dim), 0))
             scale = adjoint.squeeze(-4).abs().square().mean(dim=scale_dims, keepdim=True).sqrt().unsqueeze(-4)
             scale = scale.clamp_min(torch.finfo(data.real.dtype).eps)
+            gram, (zero_filled,) = acquisition.gram, acquisition.H(data / scale)
         models = nn.ModuleList(
             ComplexAsChannel(ConvDecoder(n_dim, self.n_features, 2, image_shape, self.n_features, self.n_levels)).to(
                 device=data.device, dtype=data.real.dtype
@@ -156,11 +157,12 @@ class ConvDecoderReconstruction(DirectReconstruction):
         optimizer = torch.optim.Adam(parameters, lr=self.learning_rate)
         for iteration in range(self.max_iterations):
             optimizer.zero_grad(set_to_none=True)
-            (prediction,) = acquisition(image())
-            loss = (prediction - data / scale).abs().square().mean()
-            if not torch.isfinite(loss):
-                raise RuntimeError('Non-finite ConvDecoder fitting loss.')
-            loss.backward(inputs=parameters)
+            prediction = image()
+            with torch.no_grad():  # gradient of the mean squared error in k-space with respect to the image
+                gradient = 2 / data.numel() * (gram(prediction)[0] - zero_filled)
+            if not gradient.isfinite().all():
+                raise RuntimeError('Non-finite gradient in ConvDecoder fit.')
+            prediction.backward(gradient, inputs=parameters)
             optimizer.step()
             if self.callback is not None:
                 with torch.no_grad():

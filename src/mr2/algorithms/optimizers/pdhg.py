@@ -15,8 +15,11 @@ from mr2.operators import (
     LinearOperatorMatrix,
     ProximableFunctional,
     ProximableFunctionalSeparableSum,
+    ScaledProximableFunctional,
+    ZeroOp,
 )
 from mr2.operators.functionals import ZeroFunctional
+from mr2.operators.functionals.L2NormSquared import L2NormSquared
 from mr2.utils.dot import dot
 
 
@@ -28,13 +31,33 @@ class PDHGStatus(OptimizerStatus):
     dual_stepsize: float | torch.Tensor
     primal_stepsize: float | torch.Tensor
     relaxation: float | torch.Tensor
-    duals: Sequence[torch.Tensor]
     relaxed: Sequence[torch.Tensor]
+    duals: Sequence[torch.Tensor]
 
 
 def _norm_squared(*values: torch.Tensor) -> torch.Tensor:
     """Calculate the squared L2 norm of the stack of tensors."""
     return dot(values, values).real
+
+
+def _use_gram(
+    f: ProximableFunctionalSeparableSum, operator: LinearOperatorMatrix, x: Sequence[torch.Tensor]
+) -> tuple[ProximableFunctionalSeparableSum, LinearOperatorMatrix, LinearOperatorMatrix]:
+    r"""Replace :math:`A` by :math:`A^H A` and :math:`y` by :math:`A^H y` in all terms :math:`w\|Ax_j - y\|_2^2`.
+
+    Returns the functionals and the operators for the dual and the primal update, see `pdhg`.
+    """
+    functionals, forward, adjoint = list(f), [list(row) for row in operator], [list(row) for row in operator.H]
+    for i, (functional, row) in enumerate(zip(f, operator, strict=True)):
+        scale = torch.tensor(1.0)
+        while isinstance(functional, ScaledProximableFunctional):
+            scale, functional = scale * functional.scale, functional.functional
+        match functional, [j for j, op in enumerate(row) if not isinstance(op, ZeroOp) or op.keep_shape]:
+            case L2NormSquared(weight=w, target=y, divide_by_n=False), [j] if scale.ndim == w.ndim == 0:
+                y = y + 0 * row[j](x[j])[0]  # the target can be a scalar or broadcasted
+                functionals[i] = scale * w.abs().square() * L2NormSquared(target=row[j].H(y)[0])
+                forward[i][j], adjoint[j][i] = row[j].gram, IdentityOp()
+    return ProximableFunctionalSeparableSum(*functionals), LinearOperatorMatrix(forward), LinearOperatorMatrix(adjoint)
 
 
 def pdhg(
@@ -81,12 +104,23 @@ def pdhg(
 
         :math:`\min_{x=(x_1,\ldots,x_n)} \sum_{i=1}^m f_i\big( (Kx)_i\big) + \sum_{j=1}^n g_j(x_j)`.
 
-    If neither primal nor dual step size are supplied, they are both chosen as :math:`1/||K||_2`.
+    For a row :math:`f_i(z) = w\|z-y\|_2^2` with a single linear operator :math:`A`, the update of the dual variable is
+
+        :math:`p_{k+1} = \big(p_k + \sigma (A \bar{x}_k - y)\big) / \big(1 + \sigma / (2 w)\big)`.
+
+    As only :math:`q = A^H p` is required to update :math:`x`, we apply :math:`A^H` to both sides and store :math:`q`:
+
+        :math:`q_{k+1} = \big(q_k + \sigma (A^H A \bar{x}_k - A^H y)\big) / \big(1 + \sigma / (2 w)\big)`.
+
+    The iterates :math:`x_k` are unchanged, but the gram of :math:`A` is faster and no variables in k-space are updated.
+    It is used if :math:`w` and the dual step size are scalars. The dual variable of such a row is thus :math:`A^H p`.
+
+    If neither primal nor dual step size are supplied, they are both chosen as :math:`0.95/||K||_2`.
     If only one of them is supplied, the other is chosen such that
 
-        :math:`\tau \sigma = 1/||K||_2^2`,
+        :math:`\tau \sigma = 0.95/||K||_2^2`,
 
-    where :math:`1/||K||_2` denotes the operator-norm of :math:`K`.
+    where :math:`||K||_2` denotes the operator-norm of :math:`K`.
     Note that the computation of the operator-norm can be computationally expensive and
     that if no stepsizes are provided, the algorithm runs a power iteration to obtain the
     upper bound for the stepsizes.
@@ -120,7 +154,7 @@ def pdhg(
     initial_relaxed
         relaxed primals, used for warm start.
     initial_duals
-        dual variables, used for warm start.
+        dual variables, used for warm start. These have to be from the status of a run with the same `f` and `operator`.
     callback
         callback function called after each iteration. This can be used to monitor the progress of the algorithm.
         If it returns `False`, the algorithm stops at that iteration.
@@ -135,6 +169,10 @@ def pdhg(
         # Use identity operator if no operator is supplied
         n_rows = len(f) if isinstance(f, ProximableFunctionalSeparableSum) else 1
         n_columns = len(g) if isinstance(g, ProximableFunctionalSeparableSum) else 1
+        if f is None:
+            n_rows = len(initial_values)
+        if g is None:
+            n_columns = len(initial_values)
         if n_rows != n_columns:
             raise ValueError('If operator is None, the number of elements in f and g should be the same')
         operator_matrix = LinearOperatorMatrix.from_diagonal(*((IdentityOp(),) * n_rows))
@@ -197,22 +235,23 @@ def pdhg(
         primal_stepsize_ = torch.as_tensor(primal_stepsize)
         dual_stepsize_ = torch.as_tensor(dual_stepsize)
 
-    primals_relaxed = initial_values if initial_relaxed is None else initial_relaxed
-    duals = (0 * operator_matrix)(*initial_values) if initial_duals is None else initial_duals
+    dual_sum, forward, adjoint = f_sum, operator_matrix, operator_matrix.H
+    if dual_stepsize_.ndim == 0:
+        dual_sum, forward, adjoint = _use_gram(f_sum, operator_matrix, initial_values)
 
     primals = initial_values
+    primals_relaxed = initial_values if initial_relaxed is None else initial_relaxed
+    duals = (0 * forward)(*initial_values) if initial_duals is None else initial_duals
     for i in range(max_iterations):
-        duals = tuple(
-            dual + dual_stepsize_ * step for dual, step in zip(duals, operator_matrix(*primals_relaxed), strict=True)
-        )
-        duals = f_sum.prox_convex_conj(*duals, sigma=dual_stepsize_)
+        steps = forward(*primals_relaxed)
+        duals = tuple(dual + dual_stepsize_ * step for dual, step in zip(duals, steps, strict=True))
+        duals = dual_sum.prox_convex_conj(*duals, sigma=dual_stepsize_)
 
-        primals_new = tuple(
-            primal - primal_stepsize_ * step for primal, step in zip(primals, operator_matrix.H(*duals), strict=True)
-        )
+        steps = adjoint(*duals)
+        primals_new = tuple(primal - primal_stepsize_ * step for primal, step in zip(primals, steps, strict=True))
         primals_new = g_sum.prox(*primals_new, sigma=primal_stepsize_)
         primals_relaxed = tuple(
-            torch.lerp(primal, primal_new, 1 + relaxation)
+            primal_new + relaxation * (primal_new - primal)
             for primal, primal_new in zip(primals, primals_new, strict=False)
         )
 
