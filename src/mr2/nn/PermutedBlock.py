@@ -65,7 +65,7 @@ class PermutedBlock(CondMixin, nn.Module):
             raise ValueError('Features dimension should not be in apply_along_dim.')
         batch = [d for d in range(x.ndim) if d not in (*keep, features)]
         if 0 in keep or not batch:
-            raise ValueError('Batch dimension should not be in apply_along_dim.')
+            raise ValueError('A batch dimension is required and should not be in apply_along_dim.')
         permute = (*batch, *keep, features) if features == x.ndim - 1 else (*batch, features, *keep)
         h = x.permute(permute)
         batch_shape = h.shape[: len(batch)]

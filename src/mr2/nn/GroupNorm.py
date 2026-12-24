@@ -4,9 +4,9 @@ import torch
 
 
 class GroupNorm(torch.nn.GroupNorm):
-    """A 32-bit GroupNorm with (optional) automatic group size selection.
+    """A GroupNorm in at least 32-bit precision with (optional) automatic group size selection.
 
-    The input and the parameters are cast to float32 to avoid instabilities in mixed precision training.
+    Half precision inputs and parameters are cast to float32 to avoid instabilities in mixed precision training.
 
     If `n_groups` is not provided, the number of groups is selected automatically as follows:
 
@@ -65,8 +65,9 @@ class GroupNorm(torch.nn.GroupNorm):
         """Apply GroupNorm."""
         if self.features_last:
             x = x.moveaxis(-1, 1)
-        weight, bias = (None if p is None else p.float() for p in (self.weight, self.bias))
-        result = torch.nn.functional.group_norm(x.float(), self.num_groups, weight, bias, self.eps).type(x.dtype)
+        dtype = torch.promote_types(x.dtype, torch.float32)
+        weight, bias = (None if p is None else p.to(dtype) for p in (self.weight, self.bias))
+        result = torch.nn.functional.group_norm(x.to(dtype), self.num_groups, weight, bias, self.eps).to(x.dtype)
         if self.features_last:
             result = result.moveaxis(1, -1)
         return result

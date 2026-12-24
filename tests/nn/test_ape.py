@@ -29,5 +29,7 @@ def test_absolute_position_encodings(device: str) -> None:
 
 def test_absolute_position_encodings_3d() -> None:
     """Three coordinates, three pairwise radii, and the 3D radius are encoded."""
-    encoding = AbsolutePositionEncoding(3, 14, include_radii=True, base_resolution=8).encoding[0]
-    assert len(encoding.flatten(1).unique(dim=0)) == 14
+    encoding = AbsolutePositionEncoding(3, 28, include_radii=True, base_resolution=8).encoding[0]
+    assert len(encoding.flatten(1).unique(dim=0)) == 28
+    # Four features for each of the seven coordinates. The first ones only depend on x.
+    torch.testing.assert_close(encoding[:4], encoding[:4, :1, :1, :].expand_as(encoding[:4]))
