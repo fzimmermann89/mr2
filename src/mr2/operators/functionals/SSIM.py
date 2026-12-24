@@ -5,6 +5,7 @@ from typing import Literal, cast
 import torch
 
 from mr2.operators.Operator import Operator
+from mr2.utils.filters import uniform_filter
 
 
 def ssim3d(
@@ -77,6 +78,9 @@ def ssim3d(
             reduction=reduction,
         )
         return (real_ssim + imag_ssim) / 2
+    # The products of squared values below can underflow in half precision
+    dtype = torch.promote_types(torch.result_type(target, prediction), torch.float32)
+    target, prediction = target.to(dtype), prediction.to(dtype)
     if target.ndim < 3:
         raise ValueError('Input must be at least 3D (z, y, x)')
     window = tuple(window_size if s > 1 else 1 for s in target.shape[-3:])  # To support 1D and 2D uses
@@ -92,19 +96,18 @@ def ssim3d(
     window_volume = window[0] * window[1] * window[2]
 
     def local_mean(tensor: torch.Tensor) -> torch.Tensor:
-        tensor = tensor.reshape(-1, 1, *tensor.shape[-3:])
-        mean = torch.nn.functional.avg_pool3d(tensor, kernel_size=window, stride=1)
-        return mean.reshape(*leading_shape, *mean.shape[-3:])
+        return uniform_filter(tensor, window, dim=(-3, -2, -1), pad_mode='none')
 
     def local_max(tensor: torch.Tensor) -> torch.Tensor:
         tensor = tensor.reshape(-1, 1, *tensor.shape[-3:])
         maximum = torch.nn.functional.max_pool3d(tensor, kernel_size=window, stride=1)
         return maximum.reshape(*leading_shape, *maximum.shape[-3:])
 
+    mask = torch.ones_like(target, dtype=torch.bool) if weight is None else weight > 0
     if weight is not None:
         weight = weight.to(dtype=torch.float32)
         # Set weights to 0 for windows that are not fully inside the mask.
-        valid = local_mean((weight > 0).to(dtype=weight.dtype)) == 1
+        valid = local_mean(mask.to(dtype=weight.dtype)) == 1
         weight = local_mean(weight) * valid
         weight /= weight.sum(dim=(-3, -2, -1), keepdim=True).clamp_min(1e-12)
 
@@ -117,9 +120,15 @@ def ssim3d(
             target_min = torch.where(weight > 0, -local_max(-target), torch.inf).amin((-3, -2, -1), keepdim=True)
         data_range_ = target_max - target_min
     else:
-        data_range_ = data_range
+        data_range_ = data_range.to(target.dtype)
     data_range_ = data_range_.clamp_min(torch.finfo(target.dtype).eps)
 
+    # The variances do not depend on an offset. Removing it reduces their numerical error.
+    offset_tgt, offset_img = (
+        x.masked_fill(~mask, 0).sum((-3, -2, -1), keepdim=True) / mask.sum((-3, -2, -1), keepdim=True).clamp_min(1)
+        for x in (target, prediction)
+    )
+    target, prediction = (target - offset_tgt).masked_fill(~mask, 0), (prediction - offset_img).masked_fill(~mask, 0)
     mean_tgt = local_mean(target)
     mean_img = local_mean(prediction)
 
@@ -132,14 +141,13 @@ def ssim3d(
     cov_img = cov_norm * (mean_img_img - mean_img * mean_img)
     cov_tgt_img = cov_norm * (mean_tgt_img - mean_tgt * mean_img)
 
+    mean_tgt, mean_img = mean_tgt + offset_tgt, mean_img + offset_img
     c1 = (k1 * data_range_) ** 2
     c2 = (k2 * data_range_) ** 2
-    a1 = 2 * mean_tgt * mean_img + c1
-    a2 = 2 * cov_tgt_img + c2
-    b1 = mean_tgt**2 + mean_img**2 + c1
-    b2 = cov_tgt + cov_img + c2
-
-    ssim_map = (a1 * a2) / (b1 * b2)
+    # Written such that both terms are exactly one and the gradients are exactly zero for identical images
+    luminance = 1 - (mean_tgt - mean_img).square() / (mean_tgt.square() + mean_img.square() + c1)
+    contrast_structure = 1 + (2 * cov_tgt_img - cov_tgt - cov_img) / (cov_tgt + cov_img + c2)
+    ssim_map = luminance * contrast_structure
     if weight is not None:
         ssim_map = torch.where(weight > 0, ssim_map, torch.zeros_like(ssim_map))
 
