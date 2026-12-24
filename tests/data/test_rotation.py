@@ -1933,3 +1933,28 @@ def test_cuda_random_vmf() -> None:
     rotation = Rotation.random_vmf(num=8, mean_axis=mean_axis, kappa=5.0, sigma=math.inf, device='cuda')
     assert rotation.device.type == 'cuda'
     assert rotation.as_quat().device.type == 'cuda'
+
+
+def test_concatenate_negative_dim() -> None:
+    """Negative dimensions refer to the batch dimensions and not to the quaternions."""
+    first, second = Rotation.random((2, 3), 0), Rotation.random((2, 3), 1)
+    assert first.concatenate(second, dim=-1).approx_equal(first.concatenate(second, dim=1)).all()
+
+
+def test_align_vectors_degenerate() -> None:
+    """The result is a proper rotation with correct residual for opposite, mirrored, and scaled vectors."""
+    identity = torch.eye(3)
+    mirrored = torch.diag(torch.tensor([1.0, 1.0, -1.0]))
+    oblique = torch.tensor([1.0, 2.0, 3.0])
+    for a, b in ((oblique, -oblique), (identity, mirrored), (identity[0], 2 * identity[0])):
+        rotation, residual = Rotation.align_vectors(a, b)
+        torch.testing.assert_close(rotation.as_matrix().det(), torch.tensor(1.0))
+        torch.testing.assert_close(residual, (rotation(b) - a).norm(), atol=1e-6, rtol=1e-6)
+
+
+def test_pow_improper_and_integer_angles() -> None:
+    """Integer angles are supported and powers of rotations with an inversion match repeated multiplication."""
+    rotation = Rotation.from_euler('xyz', torch.tensor([90, 30, 10]), degrees=True, inversion=True)
+    expected = Rotation.from_euler('xyz', torch.tensor([90.0, 30.0, 10.0]), degrees=True, inversion=True)
+    torch.testing.assert_close(rotation.as_matrix(), expected.as_matrix())
+    torch.testing.assert_close((rotation**3).as_matrix(), torch.linalg.matrix_power(expected.as_matrix(), 3))

@@ -4,6 +4,7 @@ from pathlib import Path
 
 import nibabel
 import numpy as np
+import pydicom
 import pytest
 import torch
 from mr2.data import IData, IHeader, Rotation, SpatialDimension
@@ -315,3 +316,66 @@ def test_IData_from_kheader_and_tensor_to_dicom_folder(tmp_path_factory, random_
     idata_px = idata.data.abs()
 
     torch.testing.assert_close(idata_px, idata_reloaded_px, rtol=1e-4, atol=1e-4)
+
+
+def test_IData_dicom_frames_of_multiple_files(tmp_path) -> None:
+    """Multi-frame files are read with separate dimensions for files and frames. The files share the contrast."""
+    data = torch.arange(1.0, 49.0).reshape(2, 3, 1, 1, 2, 4).to(torch.complex64).requires_grad_()
+    idata = IData(data=data, header=IHeader(resolution=SpatialDimension(0.003, 0.002, 0.001)))
+    idata.to_dicom_folder(tmp_path / 'dicom')
+    reloaded = IData.from_file(tmp_path / 'dicom')
+    assert reloaded.shape == idata.shape
+    torch.testing.assert_close(reloaded.data / reloaded.data.abs().max(), data.detach() / 48, atol=1e-4, rtol=0)
+
+
+def test_IData_to_dicom_folder_clips(tmp_path) -> None:
+    """Values outside the range of the pixel data are clipped."""
+    data = torch.tensor([0.0, 11.0, 65546.0, 18.0]).reshape(1, 1, 1, 2, 2)
+    idata = IData(data=data, header=IHeader(resolution=SpatialDimension(0.003, 0.002, 0.001)))
+    with pytest.warns(UserWarning, match='clipped'):
+        idata.to_dicom_folder(tmp_path / 'dicom', normalize_data=False, rescale_intercept=10)
+    torch.testing.assert_close(
+        IData.from_file(tmp_path / 'dicom').data.real.flatten(), torch.tensor([10.0, 11.0, 65545.0, 18.0])
+    )
+
+
+def test_IData_to_nifti_requires_grad(tmp_path) -> None:
+    """Differentiable reconstructions can be exported."""
+    data = torch.rand(1, 1, 1, 2, 4, requires_grad=True)
+    IData(data=data, header=IHeader(resolution=SpatialDimension(0.003, 0.002, 0.001))).to_nifti(tmp_path / 'a.nii')
+    assert (tmp_path / 'a.nii').exists()
+
+
+def test_IHeader_from_dicom_minimal() -> None:
+    """Position is optional and the time stamp does not need fractional seconds."""
+    dataset = pydicom.Dataset()
+    dataset.FrameReferenceDateTime = '20250620120102+0200'
+    dataset.SliceThickness = 2
+    dataset.PixelSpacing = [1, 1]
+    header = IHeader.from_dicom(dataset)
+    assert header.position.x == 0
+    assert header.acquisition_time_stamp == 12 * 3600 + 60 + 2
+
+
+@pytest.mark.parametrize('acquisition_type', ['2D', '3D'])
+def test_IHeader_from_dicom_multiple_orientations(acquisition_type: str) -> None:
+    """Files with different orientations and time stamps give the same header entries as the individual files."""
+    datasets = []
+    for i, orientation in enumerate(([1, 0, 0, 0, 1, 0], [0, 1, 0, 0, 0, 1])):
+        dataset = pydicom.Dataset()
+        dataset.MRAcquisitionType = acquisition_type
+        dataset.PixelSpacing, dataset.SliceThickness, dataset.Rows, dataset.Columns = [1, 1], 2, 8, 10
+        dataset.NumberOfFrames = 3
+        dataset.FrameReferenceDateTime = f'2025062012010{i}'
+        dataset.PerFrameFunctionalGroupsSequence = [pydicom.Dataset() for _ in range(3)]
+        for frame, group in enumerate(dataset.PerFrameFunctionalGroupsSequence):
+            group.ImagePositionPatient = [0, 0, -2 * frame] if i == 0 else [-2 * frame, 0, 0]
+        # The first file has one orientation for all frames
+        for group in (dataset,) if i == 0 else dataset.PerFrameFunctionalGroupsSequence:
+            group.ImageOrientationPatient = orientation
+        datasets.append(dataset)
+    together, single = IHeader.from_dicom(*datasets), IHeader.from_dicom(datasets[1])
+    for value, expected in zip(together.position.zyx, single.position.zyx, strict=True):
+        torch.testing.assert_close(value.expand(*together.shape)[-1, ...], expected.expand(*single.shape)[-1, ...])
+    assert isinstance(together.acquisition_time_stamp, torch.Tensor)
+    assert together.acquisition_time_stamp.unique().tolist() == [43260, 43261]

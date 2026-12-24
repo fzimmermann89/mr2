@@ -201,11 +201,12 @@ class IData(Dataclass):
             if len(mr_acquisition_type) > 0 and mr_acquisition_type[0] == '3D':  # multi-frame 3D data
                 data = repeat(data, 'other z x y -> other coils z y x', coils=1)
             else:  # multi-frame 2D data, rearrange data and header
-                if data.shape[0] == 1:  # if other dimension is singleton, there is only frame dimension
-                    data = repeat(data, '1 frame x y -> frame coils z y x', coils=1, z=1)
-                else:
-                    data = repeat(data, 'other frame x y -> other frame coils z y x', coils=1, z=1)
-                    header = header.rearrange('other coils frame x y -> other frame coils z y x', z=1)
+                n_files = len(data)
+                data = repeat(data, 'file frame x y -> (file frame) coils z y x', coils=1, z=1)
+                idata = cls(data=data, header=header)
+                if n_files > 1:
+                    idata = idata.rearrange('(file frame) ... -> file frame ...', file=n_files)
+                return idata
         else:  # single-frame data
             data = repeat(data, 'other x y -> other coils z y x', coils=1, z=1)
 
@@ -251,16 +252,16 @@ class IData(Dataclass):
         origin_mm = position_mm - orientation(resolution_mm * center)
 
         # Reorder both physical axes (rows) and voxel axes (columns) from zyx to xyz.
-        rotation_xyz = orientation.as_matrix().flip([0, 1]).numpy()
+        rotation_xyz = orientation.as_matrix().flip([0, 1]).numpy(force=True)
         affine = np.eye(4)
         affine[:3, :3] = rotation_xyz * (resolution_mm.x, resolution_mm.y, resolution_mm.z)
-        affine[:3, 3] = torch.stack((origin_mm.x, origin_mm.y, origin_mm.z)).numpy()
+        affine[:3, 3] = torch.stack((origin_mm.x, origin_mm.y, origin_mm.z)).numpy(force=True)
         affine[:2] *= -1  # LPS to RAS
         data = rearrange(self.data, '... other coils z y x-> x y z 1 other (...) coils')
         if magnitude_only:
-            nifti = nibabel.nifti2.Nifti1Image(data.abs().numpy(), affine, dtype=np.float32)
+            nifti = nibabel.nifti2.Nifti1Image(data.abs().numpy(force=True), affine, dtype=np.float32)
         else:
-            nifti = nibabel.nifti2.Nifti2Image(data.numpy(), affine, dtype=np.complex64)
+            nifti = nibabel.nifti2.Nifti2Image(data.numpy(force=True), affine, dtype=np.complex64)
 
         nifti.header.set_xyzt_units('mm')
         description = (
@@ -340,7 +341,8 @@ class IData(Dataclass):
         mr_acquisition_type = '3D' if self.data.shape[-3] > 1 else '2D'
         frame_dimension = next((i for i in range(-3, -len(self.data.shape) - 1, -1) if self.data.shape[i] > 1), -3)
         number_of_frames = self.data.shape[frame_dimension]
-        dcm_idata = self.swapdims(frame_dimension, -3)
+        dcm_idata = self.detach().cpu().swapdims(frame_dimension, -3)
+        max_value = dcm_idata.data.abs().max().item() or 1.0  # the same for all files to keep the contrast
 
         # Metadata
         file_meta = pydicom.dataset.FileMetaDataset()
@@ -454,10 +456,10 @@ class IData(Dataclass):
                 dataset.PerFrameFunctionalGroupsSequence.append(frame_info)
 
             # (frames, rows, columns) for multi-frame grayscale data
-            pixel_data = dcm_file_idata.data.abs().cpu().numpy()
-            pixel_data = pixel_data / pixel_data.max() * (2**16 - 1) if normalize_data else pixel_data
+            pixel_data = dcm_file_idata.data.abs().numpy()
+            pixel_data = pixel_data / max_value * (2**16 - 1) if normalize_data else pixel_data
             pixel_data = (pixel_data - rescale_intercept) / rescale_slope
-            pixel_data = rearrange(pixel_data[0, 0, ...], 'frames y x -> frames x y')
+            pixel_data = rearrange(pixel_data, '... frames y x -> (... frames) x y')
 
             if np.any(clipped_idx := (pixel_data < 0) | (pixel_data > 65535)):
                 clipped_data = pixel_data[clipped_idx]
@@ -469,7 +471,10 @@ class IData(Dataclass):
 
             # 'MONOCHROME2' means smallest value is black, largest value is white
             set_pixel_data(
-                ds=dataset, arr=pixel_data.astype(np.uint16), photometric_interpretation='MONOCHROME2', bits_stored=16
+                ds=dataset,
+                arr=pixel_data.clip(0, 65535).astype(np.uint16),
+                photometric_interpretation='MONOCHROME2',
+                bits_stored=16,
             )
 
             dataset.save_as(foldername / f'im_mr2_{np.prod(file_index)}.dcm', enforce_file_format=True)
