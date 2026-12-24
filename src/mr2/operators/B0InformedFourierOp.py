@@ -38,7 +38,7 @@ class B0InformedFourierOp(LinearOperator, ABC):
         super().__init__()
         self._fourier_op = fourier_op
         b0_map_rad = 2 * torch.pi * b0_map
-        self._spatial_basis, self._temporal_basis = self._compute_basis(b0_map_rad, readout_times)
+        self._spatial_basis, self._temporal_basis = self._compute_basis(b0_map_rad, readout_times.to(b0_map_rad))
 
     @abstractmethod
     def _compute_basis(
@@ -72,7 +72,7 @@ class B0InformedFourierOp(LinearOperator, ABC):
         """
         img_weighted = einops.einsum(x, self._spatial_basis, '... z y x, l ... z y x -> l ... z y x')
         (k_weighted,) = self._fourier_op(img_weighted)
-        k = einops.einsum(k_weighted, self._temporal_basis, 'l ... z y x, l x -> ... z y x')
+        k = einops.einsum(k_weighted, self._temporal_basis.to(k_weighted.dtype), 'l ... z y x, l x -> ... z y x')
         return (k,)
 
     def adjoint(self, y: torch.Tensor) -> tuple[torch.Tensor,]:
@@ -93,7 +93,7 @@ class B0InformedFourierOp(LinearOperator, ABC):
         (img_weighted,) = self._fourier_op.adjoint(k_weighted)
         img = einops.einsum(
             img_weighted,
-            self._spatial_basis.conj(),
+            self._spatial_basis.conj().to(img_weighted.dtype),
             'l ... z y x, l ... z y x -> ... z y x',
         )
         return (img,)
@@ -218,7 +218,9 @@ class TimeSegmentedFourierOp(B0InformedFourierOp):
     def _compute_basis(
         self, b0_map_rad: torch.Tensor, readout_times: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        time_segments = torch.linspace(readout_times[0], readout_times[-1], self.n_segments, device=b0_map_rad.device)
+        time_segments = torch.linspace(
+            readout_times[0], readout_times[-1], self.n_segments, device=b0_map_rad.device, dtype=b0_map_rad.dtype
+        )
 
         with torch.no_grad():
             quantile_steps = torch.linspace(

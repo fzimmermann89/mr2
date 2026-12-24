@@ -27,13 +27,21 @@ class Operator(Generic[Unpack[Tin], Tout], ABC, TensorAttributeMixin, torch.nn.M
     The forward method must be implemented by the subclasses.
     """
 
-    def _apply(self, fn: Callable[[torch.Tensor], torch.Tensor], recurse: bool = True) -> Self:
-        """Invalidate cached properties before transforming tensor state."""
-        # Cached properties bypass module registration and may hold tensors on the old device or dtype.
+    def _clear_cached_properties(self) -> None:
+        """Remove cached properties. They bypass module registration and may depend on outdated tensors."""
         for cls in type(self).__mro__:
             for name, attribute in vars(cls).items():
                 if isinstance(attribute, cached_property):
                     self.__dict__.pop(name, None)
+
+    def _load_from_state_dict(self, *args, **kwargs) -> None:
+        """Invalidate cached properties before loading tensor state."""
+        self._clear_cached_properties()
+        super()._load_from_state_dict(*args, **kwargs)
+
+    def _apply(self, fn: Callable[[torch.Tensor], torch.Tensor], recurse: bool = True) -> Self:
+        """Invalidate cached properties before transforming tensor state."""
+        self._clear_cached_properties()
         return super()._apply(fn, recurse=recurse)
 
     @abstractmethod

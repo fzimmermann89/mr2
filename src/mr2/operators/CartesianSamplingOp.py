@@ -47,11 +47,11 @@ class CartesianSamplingOp(LinearOperator):
         traj_device = traj.device
         ktraj_tensor = traj.as_tensor()
 
-        # If a dimension is irregular or singleton, we will not perform any reordering
+        # If a dimension is irregular or not encoded, we will not perform any reordering
         # in it and the shape of data will remain.
         # only dimensions on a cartesian grid will be reordered.
         # The device of the input trajectory is matched.
-        if traj_type_kzyx[-1] == TrajType.ONGRID:  # kx
+        if traj_type_kzyx[-1] & TrajType.ONGRID and sorted_grid_shape.x > 1:  # kx
             kx_idx = ktraj_tensor[-1, ...].round().to(dtype=torch.int64) + sorted_grid_shape.x // 2
         else:
             sorted_grid_shape.x = ktraj_tensor.shape[-1]
@@ -64,7 +64,7 @@ class CartesianSamplingOp(LinearOperator):
                 k1=1,
             )
 
-        if traj_type_kzyx[-2] == TrajType.ONGRID:  # ky
+        if traj_type_kzyx[-2] & TrajType.ONGRID and sorted_grid_shape.y > 1:  # ky
             ky_idx = ktraj_tensor[-2, ...].round().to(dtype=torch.int64) + sorted_grid_shape.y // 2
         else:
             sorted_grid_shape.y = ktraj_tensor.shape[-2]
@@ -77,7 +77,7 @@ class CartesianSamplingOp(LinearOperator):
                 k0=1,
             )
 
-        if traj_type_kzyx[-3] == TrajType.ONGRID:  # kz
+        if traj_type_kzyx[-3] & TrajType.ONGRID and sorted_grid_shape.z > 1:  # kz
             kz_idx = ktraj_tensor[-3, ...].round().to(dtype=torch.int64) + sorted_grid_shape.z // 2
         else:
             sorted_grid_shape.z = ktraj_tensor.shape[-3]
@@ -92,14 +92,19 @@ class CartesianSamplingOp(LinearOperator):
 
         # 1D indices into a flattened tensor.
         kidx = kz_idx * sorted_grid_shape.y * sorted_grid_shape.x + ky_idx * sorted_grid_shape.x + kx_idx
-        kidx = rearrange(kidx, '... kz ky kx -> ... (kz ky kx)')
-
         # check that all points are inside the encoding matrix
         inside_encoding_matrix = (
             ((kx_idx >= 0) & (kx_idx < sorted_grid_shape.x))
             & ((ky_idx >= 0) & (ky_idx < sorted_grid_shape.y))
             & ((kz_idx >= 0) & (kz_idx < sorted_grid_shape.z))
         )
+        # The operator should not add singleton dimensions to its input
+        while len(kidx) == 1 and kidx.ndim > 3:
+            kidx, inside_encoding_matrix = kidx.squeeze(0), inside_encoding_matrix.squeeze(0)
+        kidx, inside_encoding_matrix = (
+            rearrange(x, '... kz ky kx -> ... (kz ky kx)') for x in (kidx, inside_encoding_matrix)
+        )
+
         if not torch.all(inside_encoding_matrix):
             warnings.warn(
                 'K-space points lie outside of the encoding_matrix and will be ignored.'
@@ -107,7 +112,6 @@ class CartesianSamplingOp(LinearOperator):
                 stacklevel=2,
             )
 
-            inside_encoding_matrix = rearrange(inside_encoding_matrix, '... kz ky kx -> ... (kz ky kx)')
             counts = inside_encoding_matrix.sum(-1, keepdim=True)
             max_count = int(counts.max())
             # Select every valid sample, padding shorter rows with distinct outside positions.
@@ -133,14 +137,15 @@ class CartesianSamplingOp(LinearOperator):
 
         self._fft_idx = kidx
 
-        # we can skip the indexing if the data is already sorted
-        self._needs_indexing = (
-            not torch.all(torch.diff(kidx) == 1)
-            or traj.shape[-3:] != sorted_grid_shape.zyx
-            or self._inside_encoding_matrix_idx is not None
-        )
         self._trajectory_shape = traj.shape
         self._sorted_grid_shape = sorted_grid_shape
+
+        # Otherwise, the data is already sorted and the indexing can be skipped
+        self._needs_indexing = (
+            not bool(torch.all(torch.diff(self._fft_idx) == 1))
+            or self._trajectory_shape[-3:] != self._sorted_grid_shape.zyx
+            or self._inside_encoding_matrix_idx is not None
+        )
 
     def __call__(self, x: torch.Tensor | HasTensorData) -> tuple[torch.Tensor,]:
         """Forward operator which selects acquired k-space data from k-space.
@@ -170,8 +175,9 @@ class CartesianSamplingOp(LinearOperator):
         if not self._needs_indexing:
             return (x,)
 
-        x_kflat = rearrange(x, '... coils k2_enc k1_enc k0_enc -> ... coils (k2_enc k1_enc k0_enc)')
+        x_kflat = rearrange(x, '... k2_enc k1_enc k0_enc -> ... (k2_enc k1_enc k0_enc)')
         # take_along_dim broadcasts, but needs the same number of dimensions
+        x_kflat = unsqueeze_left(x_kflat, self._fft_idx.ndim - x_kflat.ndim)
         idx = unsqueeze_left(self._fft_idx, x_kflat.ndim - self._fft_idx.ndim)
         x_indexed = torch.take_along_dim(x_kflat, idx, dim=-1)
         if self._padding_mask is not None:
@@ -185,7 +191,7 @@ class CartesianSamplingOp(LinearOperator):
             )
 
         # reshape to (... other coils, k2, k1, k0)
-        x_reshaped = x_indexed.reshape(x.shape[:-3] + self._trajectory_shape[-3:])
+        x_reshaped = x_indexed.reshape(x_indexed.shape[:-1] + self._trajectory_shape[-3:])
 
         return (x_reshaped,)
 
@@ -207,9 +213,10 @@ class CartesianSamplingOp(LinearOperator):
         if not self._needs_indexing:
             return (y,)
 
-        y_kflat = rearrange(y, '... coils k2 k1 k0 -> ... coils (k2 k1 k0)')
+        y_kflat = rearrange(y, '... k2 k1 k0 -> ... (k2 k1 k0)')
 
         if self._inside_encoding_matrix_idx is not None:
+            y_kflat = unsqueeze_left(y_kflat, self._inside_encoding_matrix_idx.ndim - y_kflat.ndim)
             idx = unsqueeze_left(self._inside_encoding_matrix_idx, y_kflat.ndim - self._inside_encoding_matrix_idx.ndim)
             y_kflat = torch.take_along_dim(y_kflat, idx, dim=-1)
         if self._padding_mask is not None:
@@ -224,7 +231,7 @@ class CartesianSamplingOp(LinearOperator):
 
         # reshape to  ..., other, coils, k2_enc, k1_enc, k0_enc
         y_reshaped = y_scattered.reshape(
-            *y.shape[:-3],
+            *y_scattered.shape[:-1],
             self._sorted_grid_shape.z,
             self._sorted_grid_shape.y,
             self._sorted_grid_shape.x,
@@ -256,6 +263,8 @@ class CartesianSamplingOp(LinearOperator):
         # scatter does not broadcast, so we need to manually broadcast the indices
         broadcast_shape = torch.broadcast_shapes(scatter_index.shape[:-1], data_to_scatter.shape[:-1])
         idx_expanded = torch.broadcast_to(scatter_index, (*broadcast_shape, scatter_index.shape[-1]))
+
+        data_to_scatter = data_to_scatter.expand(*broadcast_shape, -1)
 
         # Although scattering is inplace, this will not cause issues with autograd, as self
         # is always constant zero and gradients w.r.t. src work as expected.
@@ -319,7 +328,7 @@ class CartesianMaskingOp(LinearOperator):
 
         """
         super().__init__()
-        self.mask = None if mask is None else reduce_repeat(mask.float())
+        self.mask = None if mask is None else reduce_repeat(mask.float(), dim=range(-min(3, mask.ndim), 0))
 
     def __call__(self, x: torch.Tensor | HasTensorData) -> tuple[torch.Tensor,]:
         """Apply the Gram operator (Cartesian Masking).
@@ -363,7 +372,7 @@ class CartesianMaskingOp(LinearOperator):
         """
         if sampling_op._needs_indexing:
             ones = torch.ones(
-                *sampling_op._trajectory_shape[:-3],
+                *sampling_op._fft_idx.shape[:-1],
                 *sampling_op._sorted_grid_shape.zyx,
                 device=sampling_op._fft_idx.device,
             )

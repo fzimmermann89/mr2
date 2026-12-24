@@ -213,7 +213,7 @@ class LinearOperator(Operator[torch.Tensor, tuple[torch.Tensor]]):
         vector = initial_value / norm_initial_value
         for _ in range(max_iterations):
             # apply the operator to the vector
-            (vector_new,) = gram(vector)
+            vector, vector_new = torch.broadcast_tensors(vector, *gram(vector))
 
             # compute estimate of the operator norm
             product = vector.real * vector_new.real
@@ -228,7 +228,8 @@ class LinearOperator(Operator[torch.Tensor, tuple[torch.Tensor]]):
                 break
 
             # normalize vector
-            vector = vector_new / vector_norm(vector_new, dim=dim, keepdim=True)
+            norm = vector_norm(1.0 * vector_new, dim=dim, keepdim=True)  # ZeroOp returns an integer
+            vector = vector_new / torch.where(norm == 0, 1, norm)
             op_norm_old = op_norm
 
             if callback is not None:
@@ -608,14 +609,13 @@ class LinearOperatorElementwiseProductRight(LinearOperator):
     @property
     def gram(self) -> LinearOperator:
         """Gram Operator."""
+        # The product of the factors is not calculated here, as the gram would be outdated if the scalar is trained.
         if isinstance(self._scalar, torch.Tensor):
-            factor: torch.Tensor | complex = self._scalar.conj() * self._scalar
             if self._scalar.numel() > 1:
                 # only scalars can be moved outside the linear operator
-                return self._operator.H @ (factor * self._operator)
-        else:
-            factor = self._scalar.conjugate() * self._scalar
-        return factor * self._operator.gram
+                return self._operator.H @ (self._scalar.conj() * (self._scalar * self._operator))
+            return self._scalar.conj() * (self._scalar * self._operator.gram)
+        return self._scalar.conjugate() * self._scalar * self._operator.gram
 
 
 class LinearOperatorElementwiseProductLeft(LinearOperator):

@@ -330,8 +330,9 @@ def test_cartesian_duplicates(device: str) -> None:
         [[-1.0, -1.0, 0.0, 3.0], [3.0, 3.0, 3.0, 3.0]],
         [[3.0, 4.0, 3.0, 4.0], [4.0, 3.0, 4.0, 3.0]],
         [[3.0, 0.0, -1.0, 0.0], [-1.0, 3.0, 3.0, 3.0]],
+        [[-1.0, 0.0, -1.0, 0.0], [0.0, -1.0, 0.0, -1.0]],
     ],
-    ids=['inside', 'equal-counts', 'unequal-counts', 'empty-row', 'all-outside', 'padding-collides'],
+    ids=['inside', 'equal-counts', 'unequal-counts', 'empty-row', 'all-outside', 'padding-collides', 'reordered'],
 )
 def test_batched_sampling(coordinates: list[list[float]], device: str) -> None:
     """Batches independently ignore outside points, including empty rows."""
@@ -359,5 +360,17 @@ def test_batched_sampling(coordinates: list[list[float]], device: str) -> None:
     torch.testing.assert_close(op(x)[0], expected_forward)
     torch.testing.assert_close(op.H(y)[0], expected_adjoint)
     torch.testing.assert_close(op.gram(x), (op.H @ op)(x))
+    torch.testing.assert_close(op.gram(x[:, :1]), (op.H @ op)(x[:, :1]))
     dotproduct_adjointness_test(op, x, y)
     gradient_of_linear_operator_test(op, x, y)
+
+
+def test_cart_sampling_op_missing_batch_dimensions() -> None:
+    """The operator keeps the number of dimensions of the data and can be compiled."""
+    k = torch.arange(-2, 2).float()[None, None, None, :, None]
+    zero = torch.zeros(1, 1, 1, 1, 1)
+    op = CartesianSamplingOp(SpatialDimension(1, 4, 1), KTrajectory(kz=zero, ky=k.flip(-2), kx=zero))
+    x = RandomGenerator(0).complex64_tensor((3, 1, 4, 1))
+    for operator in (op, op.H, op.gram, torch.compile(op, backend='eager', fullgraph=True)):
+        torch.testing.assert_close(operator(x)[0], operator(x[None])[0][0])
+        assert operator(x)[0].shape == x.shape

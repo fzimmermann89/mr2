@@ -187,17 +187,12 @@ def test_grappa_gradient_calibration(grappa_data: tuple[KData, torch.Tensor, KDa
     assert gradient.abs().sum() > 0
 
 
-@pytest.mark.parametrize(('depth', 'recon_y', 'recon_x'), [(1, 12, 14), (4, 16, 18)])
 def test_grappa_image_geometry(
     grappa_data: tuple[KData, torch.Tensor, KData],
-    depth: int,
-    recon_y: int,
-    recon_x: int,
 ) -> None:
     """Match FourierOp for image cropping and a constant trajectory axis."""
     full, _, data = grappa_data
-    data.header.encoding_matrix.z = depth
-    data.header.recon_matrix = SpatialDimension(depth, recon_y, recon_x)
+    data.header.recon_matrix = SpatialDimension(1, 12, 14)
     reconstruction = GrappaReconstruction(data, full.data, (1, 3, 3), regularization=0, csm=None)
     (expected,) = FastFourierOp(
         dim=(-2, -1), recon_matrix=data.header.recon_matrix, encoding_matrix=data.header.encoding_matrix

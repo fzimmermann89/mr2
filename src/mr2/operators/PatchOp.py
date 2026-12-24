@@ -4,6 +4,7 @@ from collections.abc import Sequence
 
 import torch
 
+from mr2.operators.IdentityOp import IdentityOp
 from mr2.operators.LinearOperator import LinearOperator
 from mr2.utils.sliding_window import sliding_window
 from mr2.utils.typing import HasTensorData
@@ -191,3 +192,15 @@ class PatchOp(LinearOperator):
             return (self._adjoint_fast(patches),)
         else:
             return (self._adjoint_scatter(patches),)
+
+    @property
+    def gram(self) -> LinearOperator:
+        """Return the gram operator, which is the identity for non-overlapping patches."""
+        if (
+            self.domain_size is not None
+            and self.stride == self.patch_size
+            and all(d == 1 for d in self.dilation)
+            and all(s % p == 0 for s, p in zip(self.domain_size, self.patch_size, strict=True))
+        ):
+            return IdentityOp()
+        return super().gram

@@ -10,6 +10,7 @@ from ptwt.conv_transform_3 import wavedec3, waverec3
 from pywt import Wavelet
 from pywt._multilevel import _check_level
 
+from mr2.operators.IdentityOp import IdentityOp
 from mr2.operators.LinearOperator import LinearOperator
 from mr2.utils.reshape import normalize_indices
 from mr2.utils.typing import HasTensorData
@@ -419,3 +420,11 @@ class WaveletOp(LinearOperator):
             coeff.reshape((*coeff.shape[:-1], *shape))
             for coeff, shape in zip(coefficients, self.coefficients_shape, strict=True)
         ]
+
+    @property
+    def gram(self) -> LinearOperator:
+        """Return the gram operator, which is the identity for orthogonal wavelets."""
+        # The discrete Meyer filters are only approximately orthogonal.
+        if self._domain_shape is not None and (self._level == 0 or (self._orthogonal and self._wavelet_name != 'dmey')):
+            return IdentityOp()
+        return super().gram
