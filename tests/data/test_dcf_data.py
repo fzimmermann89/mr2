@@ -253,12 +253,12 @@ def test_dcf_pipe_repeated_readouts(device: str, dtype: torch.dtype) -> None:
     traj = KTrajectory(zero, zero, kx)
     result = DcfData.from_traj_pipe(traj, SpatialDimension(1, 1, 8)).data.expand(traj.shape)
     expected = dcf_pipe(kx, (8,)).unsqueeze(-4)
-    torch.testing.assert_close(result, expected)
+    torch.testing.assert_close(result, expected, rtol=1e-4, atol=0)
     torch.testing.assert_close(result.sum((-3, -2, -1)), torch.full((2, 1), 8.0, dtype=dtype, device=device))
     # The same readouts arranged along a single sample axis must have the same weights.
     flat_traj = KTrajectory(zero, zero, kx.reshape(2, 1, 1, 1, 24))
     flat = DcfData.from_traj_pipe(flat_traj, SpatialDimension(1, 1, 8)).data
-    torch.testing.assert_close(result.reshape(flat.shape), flat)
+    torch.testing.assert_close(result.reshape(flat_traj.shape), flat.expand(flat_traj.shape))
 
 
 @pytest.mark.parametrize('device', ['cpu', pytest.param('cuda', marks=pytest.mark.cuda)])
@@ -275,7 +275,7 @@ def test_dcf_connected_directions(device: str, method: str, dense: bool) -> None
     if method == 'voronoi':
         expected = dcf_1d(kz.flatten()).reshape(kz.shape) * dcf_2d3d_voronoi(group)
     else:
-        expected = dcf_pipe(kz[0], (6,)).unsqueeze(0) * dcf_pipe(group, (8, 8))
+        expected = dcf_1d(kz.flatten()).reshape(kz.shape) * dcf_pipe(group, (8, 8))
     coordinates = torch.broadcast_tensors(kz, ky, kx) if dense else (kz, ky, kx)
     traj = KTrajectory(coordinates[0], coordinates[1], coordinates[2], repeat_detection_tolerance=None)
     result = (

@@ -1,8 +1,10 @@
 """Tests for DirectReconstruction."""
 
 import pytest
-from mr2.algorithms.reconstruction import DirectReconstruction
+import torch
+from mr2.algorithms.reconstruction import DirectReconstruction, RegularizedIterativeSENSEReconstruction
 from mr2.data import CsmData, DcfData, KData
+from mr2.data.traj_calculators import KTrajectoryRadial2D
 from mr2.operators import DensityCompensationOp, FourierOp, SensitivityOp
 
 
@@ -107,3 +109,20 @@ def test_direct_reconstruction_cuda_explicit_components(cartesian_kdata: KData) 
     idata = reconstruction(cartesian_kdata)
     assert idata.data.shape[-3:] == cartesian_kdata.header.recon_matrix.zyx
     assert idata.is_cpu
+
+
+def test_dcf_method(ismrmrd_cart) -> None:
+    """The method of the density compensation can be selected and is also used for a new trajectory."""
+    radial_kdata = KData.from_file(ismrmrd_cart.filename, KTrajectoryRadial2D())
+    voronoi = DcfData.from_traj_voronoi(radial_kdata.traj).data
+    pipe = DcfData.from_traj_pipe(radial_kdata.traj, radial_kdata.header.encoding_matrix).data
+    for reconstruction, expected in (
+        (DirectReconstruction(radial_kdata, csm=None), voronoi),
+        (DirectReconstruction(radial_kdata, csm=None, dcf='pipe'), pipe),
+        (RegularizedIterativeSENSEReconstruction(radial_kdata, csm=None), pipe),
+    ):
+        for _ in range(2):
+            assert reconstruction.dcf_op is not None
+            torch.testing.assert_close(reconstruction.dcf_op.matrix, expected)
+            reconstruction.recalculate_fourierop(radial_kdata)
+    assert DirectReconstruction(radial_kdata, csm=None, dcf=None).dcf_op is None

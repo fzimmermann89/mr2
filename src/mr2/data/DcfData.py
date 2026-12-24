@@ -80,7 +80,8 @@ class DcfData(Dataclass):
         encoding_matrix
             Encoded matrix sizes in z, y, x. Constant coordinate directions are
             ignored. Independent sample dimensions are handled as separable
-            factors, including Cartesian readouts in mixed trajectories.
+            factors. Factors with a single direction, such as Cartesian readouts,
+            are calculated exactly with `~mr2.algorithms.dcf.dcf_1d`.
         n_iterations
             Number of Pipe iterations, at least one.
         oversampling
@@ -89,8 +90,8 @@ class DcfData(Dataclass):
         Notes
         -----
         See `~mr2.algorithms.dcf.dcf_pipe` for kernel, normalization and gradient
-        conventions. Each connected group of coordinate directions is normalized
-        to its encoded volume. Singleton sample axes contribute a factor of one.
+        conventions. Each connected group of two or three coordinate directions is
+        normalized to its encoded volume. Singleton sample axes contribute a factor of one.
         """
         if traj.shape[-4] != 1:
             raise ValueError('Pipe DCF requires a singleton trajectory coil dimension.')
@@ -107,8 +108,11 @@ class DcfData(Dataclass):
             ks = [reduce_repeat(k[index], tol=0, dim=(-3, -2, -1)) for k in coordinates]
             dcf = traj.kx.new_ones(1, 1, 1, 1)
             for axes in _trajectory_groups(ks):
-                group = torch.cat(torch.broadcast_tensors(*(ks[i] for i in axes)), dim=-4)
-                dcf = dcf * dcf_pipe(group, [encoding_matrix.zyx[i] for i in axes], n_iterations, oversampling)
+                if len(axes) == 1:  # the exact solution is known in 1D
+                    dcf = dcf * smap(dcf_1d, ks[axes[0]], 3)
+                else:
+                    group = torch.cat(torch.broadcast_tensors(*(ks[i] for i in axes)), dim=-4)
+                    dcf = dcf * dcf_pipe(group, [encoding_matrix.zyx[i] for i in axes], n_iterations, oversampling)
             repeats = prod(traj.shape[d] for d in (-3, -2, -1) if all(k.shape[d] == 1 for k in ks))
             results.append((dcf / repeats).expand(1, *traj.shape[-3:]))
         return cls(data=torch.stack(results).reshape(traj.shape))

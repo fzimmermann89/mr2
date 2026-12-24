@@ -1,6 +1,7 @@
 """Direct Reconstruction by Adjoint Fourier Transform."""
 
 from collections.abc import Callable
+from typing import Literal
 
 import torch
 
@@ -25,7 +26,7 @@ class DirectReconstruction(Reconstruction):
         fourier_op: LinearOperator | None = None,
         csm: Callable[[IData], CsmData] | CsmData | SensitivityOp | None = CsmData.from_idata_walsh,
         noise: KNoise | None = None,
-        dcf: DcfData | DensityCompensationOp | None = None,
+        dcf: DcfData | DensityCompensationOp | Literal['voronoi', 'pipe'] | None = 'voronoi',
     ):
         """Initialize DirectReconstruction.
 
@@ -38,8 +39,7 @@ class DirectReconstruction(Reconstruction):
         Parameters
         ----------
         kdata
-            If `kdata` is provided and `fourier_op` or `dcf` are `None`, then `fourier_op` and `dcf` are estimated
-            based on `kdata`. Otherwise `fourier_op` and `dcf` are used as provided.
+            Used to estimate the `fourier_op`, `csm` and `dcf` if these are not provided.
         fourier_op
             Instance of the `~mr2.operators.FourierOp` used for reconstruction.
             If `None`, set up based on `kdata`.
@@ -54,7 +54,8 @@ class DirectReconstruction(Reconstruction):
         noise
             Noise used for prewhitening. If `None`, no prewhitening is performed
         dcf
-            K-space sampling density compensation. If `None`, set up based on `kdata`.
+            K-space sampling density compensation. If ``'voronoi'`` or ``'pipe'``, it is calculated from the trajectory
+            of `kdata` with the respective method, see `~mr2.data.DcfData`. If `None`, no compensation is performed.
 
         Raises
         ------
@@ -69,10 +70,15 @@ class DirectReconstruction(Reconstruction):
         else:
             self.fourier_op = fourier_op
 
-        if kdata is not None and dcf is None:
-            self.dcf_op = DcfData.from_traj_voronoi(kdata.traj).as_operator()
+        self.dcf_op = None
+        if isinstance(dcf, str):
+            self.dcf_method = dcf
+            if kdata is not None:
+                self.recalculate_dcf(kdata)
+        elif isinstance(dcf, DcfData):
+            self.dcf_op = dcf.as_operator()
         else:
-            self.dcf_op = dcf.as_operator() if isinstance(dcf, DcfData) else dcf
+            self.dcf_op = dcf
 
         self.noise = noise
 
