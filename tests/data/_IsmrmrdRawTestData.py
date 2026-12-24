@@ -105,6 +105,7 @@ class IsmrmrdRawTestData:
         n_x = self.matrix_size
         n_y = self.matrix_size
         n_freq_encoding = self.oversampling * self.matrix_size
+        scale = (self.matrix_size * n_freq_encoding) ** 0.5  # for FFT with norm='ortho'
         n_phase_encoding = self.matrix_size
 
         # Go through all repetitions and create a trajectory and k-space
@@ -134,10 +135,10 @@ class IsmrmrdRawTestData:
             # Create analytic k-space and save trajectory
             if trajectory_type == 'radial':
                 true_kspace.append(
-                    self.phantom.kspace(traj_ky_rep / oversampling, traj_kx_rep / oversampling) / oversampling
+                    self.phantom.kspace(traj_ky_rep / oversampling, traj_kx_rep / oversampling) * scale / oversampling
                 )
             elif trajectory_type == 'cartesian':
-                true_kspace.append(self.phantom.kspace(traj_ky_rep, traj_kx_rep / oversampling) / oversampling)
+                true_kspace.append(self.phantom.kspace(traj_ky_rep, traj_kx_rep / oversampling) * scale / oversampling)
             kpe.append(kpe_rep)
             traj_kx.append(traj_kx_rep)
             traj_ky.append(traj_ky_rep)
@@ -260,7 +261,7 @@ class IsmrmrdRawTestData:
                 1,
                 'linear',
             )
-            kspace_calibration = self.phantom.kspace(traj_ky_calibration, traj_kx_calibration)
+            kspace_calibration = self.phantom.kspace(traj_ky_calibration, traj_kx_calibration) * scale
             kspace_calibration = repeat(kspace_calibration, '... -> coils ... ', coils=self.n_coils)
             kspace_calibration = kspace_calibration + self.noise_level * rng.randn_tensor(
                 (self.n_coils, n_freq_encoding, len(kpe_calibration)), dtype=torch.complex64

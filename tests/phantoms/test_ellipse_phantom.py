@@ -40,7 +40,7 @@ def test_kspace_image_match(ellipse_phantom: EllipsePhantomTestData) -> None:
     img = ellipse_phantom.phantom.image_space(img_dimension)
     kdata = ellipse_phantom.phantom.kspace(ellipse_phantom.ky, ellipse_phantom.kx)
     fourier_op = FastFourierOp(dim=(-1, -2))
-    (reconstructed_img,) = fourier_op.adjoint(kdata)
+    (reconstructed_img,) = fourier_op.adjoint(kdata * kdata.numel() ** 0.5)  # scaling for norm='ortho'
     # Due to discretization artifacts the reconstructed image will be different to the reference image. Using standard
     # testing functions such as numpy.testing.assert_almost_equal fails because there are few voxels with high
     # differences along the edges of the elliptic objects.

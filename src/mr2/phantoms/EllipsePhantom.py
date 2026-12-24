@@ -77,9 +77,6 @@ class EllipsePhantom:
                 * ellipse.intensity
             )
 
-        # Scale k-space data by factor sqrt(number of points) to ensure correct scaling after FFT with
-        # normalization "ortho". See e.g. https://docs.scipy.org/doc/scipy/tutorial/fft.html
-        kdata = kdata * kdata.numel() ** 0.5
         return kdata
 
     def image_space(self, image_dimensions: SpatialDimension[int]) -> torch.Tensor:
@@ -98,8 +95,8 @@ class EllipsePhantom:
         # Calculate image representation of phantom
         ny, nx = image_dimensions.y, image_dimensions.x
         ix, iy = torch.meshgrid(
-            torch.linspace(-nx // 2, nx // 2 - 1, nx),
-            torch.linspace(-ny // 2, ny // 2 - 1, ny),
+            torch.arange(nx) - nx // 2,
+            torch.arange(ny) - ny // 2,
             indexing='xy',
         )
 
@@ -130,7 +127,9 @@ class EllipsePhantom:
         if (trajectory.kz != 0).any():
             raise ValueError('Only 2D k-space data is supported')
 
-        data = self.kspace(trajectory.ky, trajectory.kx)
+        # Scale k-space data by factor sqrt(number of points) to ensure correct scaling after FFT with
+        # normalization "ortho". See e.g. https://docs.scipy.org/doc/scipy/tutorial/fft.html
+        data = self.kspace(trajectory.ky, trajectory.kx) * (encoding_matrix.y * encoding_matrix.x) ** 0.5
         header = KHeader(
             recon_fov=SpatialDimension(z=0.01, y=1, x=1),
             encoding_fov=SpatialDimension(z=0.01, y=1, x=1),

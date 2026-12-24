@@ -7,6 +7,7 @@ from typing import Literal, TypeAlias, overload
 import ismrmrd
 import numpy as np
 import torch
+from ismrmrd.hdf5 import acquisition_header_dtype
 from typing_extensions import Self
 
 from mr2.data.Dataclass import Dataclass
@@ -35,10 +36,10 @@ def convert_time_stamp_from_siemens(
 
 
 def convert_time_stamp_to_siemens(
-    timestamp: float,
-) -> int:
+    timestamp: np.ndarray,
+) -> np.ndarray:
     """Convert time stamp in seconds to Siemens time steps (2.5ms)."""
-    return int(timestamp / 2.5e-3)
+    return np.round(timestamp / 2.5e-3)
 
 
 def convert_time_stamp_from_osi2(
@@ -50,10 +51,10 @@ def convert_time_stamp_from_osi2(
 
 
 def convert_time_stamp_to_osi2(
-    timestamp: float,
-) -> int:
+    timestamp: np.ndarray,
+) -> np.ndarray:
     """Convert time stamp in seconds to OSI2 time steps (1ms)."""
-    return int(timestamp * 1e3)
+    return np.round(timestamp * 1e3)
 
 
 def _int_factory() -> torch.Tensor:
@@ -342,84 +343,91 @@ class AcqInfo(Dataclass):
             additional_values = tuple(tensor_5d(headers[field]) for field in additional_fields)
             return acq_info, additional_values
 
+    def to_ismrmrd_headers(
+        self, convert_time_stamp: Callable[[np.ndarray], np.ndarray] = convert_time_stamp_to_siemens
+    ) -> np.ndarray:
+        """Convert to ISMRMRD acquisition headers.
 
-def write_acqinfo_to_ismrmrd_acquisition_(
-    acq_info: AcqInfo,
-    ismrmrd_acq: ismrmrd.Acquisition,
-    convert_time_stamp: Callable[[float], int] = convert_time_stamp_to_siemens,
-) -> ismrmrd.Acquisition:
-    """Overwrite ISMRMRD acquisition information for single acquisition.
+        Fields describing the k-space samples, such as the number of samples and coils, are left at zero.
 
-    Parameters
-    ----------
-    acq_info
-        Acquisition information to write to ISMRMRD acquisition.
-    ismrmrd_acq
-        ISMRMRD acquisition to write to. Modified in place.
-    convert_time_stamp
-        Function to convert time stamp to ISMRMRD time stamp.
+        Parameters
+        ----------
+        convert_time_stamp
+            Function to convert time stamps in seconds to ISMRMRD time stamps.
 
-    Returns
-    -------
-        ISMRMRD acquisition with updated information.
-    """
-    if acq_info.shape.numel() != 1:
-        raise ValueError('Only single acquisition (single readout for all coils) can be written.')
-    ismrmrd_acq.flags = acq_info.flags
-    ismrmrd_acq.idx.kspace_encode_step_1 = acq_info.idx.k1
-    ismrmrd_acq.idx.kspace_encode_step_2 = acq_info.idx.k2
-    ismrmrd_acq.idx.average = acq_info.idx.average
-    ismrmrd_acq.idx.slice = acq_info.idx.slice
-    ismrmrd_acq.idx.contrast = acq_info.idx.contrast
-    ismrmrd_acq.idx.phase = acq_info.idx.phase
-    ismrmrd_acq.idx.repetition = acq_info.idx.repetition
-    ismrmrd_acq.idx.set = acq_info.idx.set
-    ismrmrd_acq.idx.segment = acq_info.idx.segment
-    ismrmrd_acq.idx.user = (
-        acq_info.idx.user0,
-        acq_info.idx.user1,
-        acq_info.idx.user2,
-        acq_info.idx.user3,
-        acq_info.idx.user4,
-        acq_info.idx.user5,
-        acq_info.idx.user6,
-        acq_info.idx.user7,
-    )
-    # active_channesl, number_of_samples and trajectory_dimensions are read-only and cannot be set
-    # ISMRMRD spatial fields use xyz order; Siemens table positions use micrometers.
-    table_position_um = acq_info.patient_table_position[0].apply(m_to_micrometer)
-    ismrmrd_acq.patient_table_position = (table_position_um.x, table_position_um.y, table_position_um.z)
-    slice_direction, phase_direction, readout_direction = acq_info.orientation[0].as_directions()
-    ismrmrd_acq.slice_dir = (slice_direction.x, slice_direction.y, slice_direction.z)
-    ismrmrd_acq.phase_dir = (phase_direction.x, phase_direction.y, phase_direction.z)
-    ismrmrd_acq.read_dir = (readout_direction.x, readout_direction.y, readout_direction.z)
-    position_mm = acq_info.position[0].apply(m_to_mm)
-    ismrmrd_acq.position = (position_mm.x, position_mm.y, position_mm.z)
-    ismrmrd_acq.sample_time_us = acq_info.sample_time_us
-    ismrmrd_acq.user_float = (
-        acq_info.user.float0,
-        acq_info.user.float1,
-        acq_info.user.float2,
-        acq_info.user.float3,
-        acq_info.user.float4,
-        acq_info.user.float5,
-        acq_info.user.float6,
-        acq_info.user.float7,
-    )
-    ismrmrd_acq.user_int = (
-        acq_info.user.int0,
-        acq_info.user.int1,
-        acq_info.user.int2,
-        acq_info.user.int3,
-        acq_info.user.int4,
-        acq_info.user.int5,
-        acq_info.user.int6,
-        acq_info.user.int7,
-    )
-    ismrmrd_acq.acquisition_time_stamp = convert_time_stamp(acq_info.acquisition_time_stamp.item())
-    ismrmrd_acq.physiology_time_stamp = (
-        convert_time_stamp(acq_info.physiology_time_stamps.timestamp0.item()),
-        convert_time_stamp(acq_info.physiology_time_stamps.timestamp1.item()),
-        convert_time_stamp(acq_info.physiology_time_stamps.timestamp2.item()),
-    )
-    return ismrmrd_acq
+        Returns
+        -------
+            Structured array with one ISMRMRD header for each readout.
+        """
+
+        def array(*values: torch.Tensor) -> np.ndarray:
+            """Create an array with shape (readouts, values), or (readouts) for a single value."""
+            return (
+                torch.stack([v.broadcast_to(self.shape).flatten() for v in values], dim=-1)
+                .squeeze(-1)
+                .numpy(force=True)
+            )
+
+        def array_xyz(x: SpatialDimension[torch.Tensor]) -> np.ndarray:
+            return array(x.x, x.y, x.z)
+
+        headers = np.zeros(self.shape.numel(), dtype=acquisition_header_dtype)
+
+        idx = headers['idx']
+        idx['kspace_encode_step_1'] = array(self.idx.k1)
+        idx['kspace_encode_step_2'] = array(self.idx.k2)
+        idx['average'] = array(self.idx.average)
+        idx['slice'] = array(self.idx.slice)
+        idx['contrast'] = array(self.idx.contrast)
+        idx['phase'] = array(self.idx.phase)
+        idx['repetition'] = array(self.idx.repetition)
+        idx['set'] = array(self.idx.set)
+        idx['segment'] = array(self.idx.segment)
+        idx['user'] = array(
+            self.idx.user0,
+            self.idx.user1,
+            self.idx.user2,
+            self.idx.user3,
+            self.idx.user4,
+            self.idx.user5,
+            self.idx.user6,
+            self.idx.user7,
+        )
+
+        headers['user_float'] = array(
+            self.user.float0,
+            self.user.float1,
+            self.user.float2,
+            self.user.float3,
+            self.user.float4,
+            self.user.float5,
+            self.user.float6,
+            self.user.float7,
+        )
+        headers['user_int'] = array(
+            self.user.int0,
+            self.user.int1,
+            self.user.int2,
+            self.user.int3,
+            self.user.int4,
+            self.user.int5,
+            self.user.int6,
+            self.user.int7,
+        )
+        headers['flags'] = array(self.flags)
+        headers['sample_time_us'] = array(self.sample_time_us)
+
+        slice_direction, phase_direction, readout_direction = self.orientation.as_directions()
+        headers['slice_dir'] = array_xyz(slice_direction)
+        headers['phase_dir'] = array_xyz(phase_direction)
+        headers['read_dir'] = array_xyz(readout_direction)
+        headers['position'] = array_xyz(self.position.apply(m_to_mm))
+        # Siemens table positions use micrometers.
+        headers['patient_table_position'] = array_xyz(self.patient_table_position.apply(m_to_micrometer))
+
+        physiology = self.physiology_time_stamps
+        headers['acquisition_time_stamp'] = convert_time_stamp(array(self.acquisition_time_stamp))
+        headers['physiology_time_stamp'] = convert_time_stamp(
+            array(physiology.timestamp0, physiology.timestamp1, physiology.timestamp2)
+        )
+        return headers

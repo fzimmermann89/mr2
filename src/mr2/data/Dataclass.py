@@ -181,7 +181,7 @@ class Dataclass:
         Parameters
         ----------
         tol
-            tolerance.
+            tolerance. Complex tensors are always compared exactly.
         dim
             dimensions to try to reduce to singletons. `None` means all.
         recurse
@@ -190,7 +190,8 @@ class Dataclass:
 
         def apply_reduce(data: T) -> T:
             if isinstance(data, torch.Tensor):
-                return cast(T, reduce_repeat(data, tol, dim))
+                # complex fields are measured data of arbitrary scale: only reduce exact repeats
+                return cast(T, reduce_repeat(data, 0 if data.is_complex() else tol, dim))
             if isinstance(data, HasReduceRepeats) and not isinstance(data, Dataclass):
                 data._reduce_repeats_(tol, dim)
             return cast(T, data)
@@ -568,9 +569,12 @@ class Dataclass:
             The data is shared between the original and the new object.
             Use ``detach().clone()`` to create an independent copy.
         """
-        new = shallowcopy(self)
-        new.apply_(lambda data: data.detach() if isinstance(data, torch.Tensor) else data, recurse=True)
-        return new
+
+        def detach(data: T) -> T:
+            return cast(T, data.detach()) if isinstance(data, torch.Tensor | Dataclass) else data
+
+        # Nested dataclasses are detached as new objects, as the original should stay attached to the graph.
+        return shallowcopy(self).apply_(detach, recurse=False)
 
     # region Properties
     @property
@@ -663,9 +667,8 @@ class Dataclass:
         """
         shapes = []
         for _, data in self.items():
-            if not hasattr(data, 'shape'):
-                continue
-            shapes.append(data.shape)
+            if (shape := getattr(data, 'shape', None)) is not None:
+                shapes.append(shape)
         try:
             return torch.broadcast_shapes(*shapes)
         except RuntimeError:
@@ -1091,8 +1094,7 @@ class Dataclass:
             (*[slice(None)] * dim, slice(start, start + span, dilation))
             for start in range(0, shape[dim] - span + 1, span - overlap)
         ]
-        res = tuple(self[idx] for idx in indices)
-        return res
+        return tuple(self[Indexer(shape, idx)] for idx in indices)
 
     def concatenate(self, *others: Self, dim: int) -> Self:
         """Concatenate other instances to the current instance.

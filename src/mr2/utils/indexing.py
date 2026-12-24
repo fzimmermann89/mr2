@@ -195,13 +195,7 @@ class Indexer:
                     idx = idx.squeeze(-1)
                     right_slice.append(slice(None))
 
-                if idx.ndim == 1:
-                    # single boolean dimension remains
-                    fancy_index.extend(torch.nonzero(idx, as_tuple=True))
-                    number_of_vectorized_indices += 1
-
-                elif idx.ndim > 1:
-                    # more than one non singleton dimension
+                if idx.ndim:
                     for ids, idx_shape, data_shape in zip(
                         idx.nonzero(as_tuple=True),
                         idx.shape,
@@ -219,9 +213,6 @@ class Indexer:
                         else:
                             fancy_index.append(ids)
                             number_of_vectorized_indices += 1
-                else:
-                    # all singleton boolean mask
-                    pass
 
                 normal_index.extend(idx.ndim * [slice(None)])
                 normal_index.extend(right_slice)
@@ -237,8 +228,13 @@ class Indexer:
                 torch.uint32,
                 torch.uint64,
             ):
-                # integer array indexing
-                if (idx >= broadcast_shape[shape_position]).any() or (idx < -broadcast_shape[shape_position]).any():
+                # Check bounds in the same dtype used for indexing.
+                unsigned = idx.dtype in (torch.uint16, torch.uint32, torch.uint64)
+                idx = idx.long()
+                lower = 0 if unsigned else -broadcast_shape[shape_position]
+                if idx.ndim == 0:
+                    idx = idx.unsqueeze(0)
+                if (idx >= broadcast_shape[shape_position]).any() or (idx < lower).any():
                     raise IndexError(
                         'Index out of bounds. '
                         f'Got values in the interval [{idx.min()}, {idx.max() + 1}) for axis {shape_position} '
@@ -253,7 +249,7 @@ class Indexer:
                 shape_position += 1
                 number_of_vectorized_indices += 1
                 normal_index.append(slice(None))
-                fancy_index.append(idx.to(torch.int64))
+                fancy_index.append(idx)
 
             elif isinstance(idx, tuple):
                 # integer Sequence
@@ -317,7 +313,7 @@ class Indexer:
     def __call__(self, tensor: T) -> T: ...
     def __call__(self, tensor: torch.Tensor | T) -> torch.Tensor | T:
         """Apply the index to a tensor or object implementing _index."""
-        if isinstance(tensor, HasIndex):
+        if not isinstance(tensor, torch.Tensor):
             return cast(T, tensor._index(self))
         try:
             tensor = tensor.broadcast_to(self.shape)
