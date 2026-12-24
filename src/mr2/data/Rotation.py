@@ -60,7 +60,7 @@ from mr2.data.SpatialDimension import SpatialDimension
 from mr2.utils import RandomGenerator
 from mr2.utils.indexing import Indexer
 from mr2.utils.reduce_repeat import reduce_repeat
-from mr2.utils.reshape import broadcasted_rearrange, normalize_indices
+from mr2.utils.reshape import broadcasted_rearrange, normalize_index, normalize_indices
 from mr2.utils.typing import NestedSequence, TorchIndexerType
 from mr2.utils.vector_norm import vector_norm
 from mr2.utils.vmf import sample_vmf
@@ -317,10 +317,14 @@ def _align_vectors(
         a_primary, b_primary = F.normalize(a_primary, dim=0), F.normalize(b_primary, dim=0)
         cross = torch.linalg.cross(b_primary, a_primary, dim=0)
         angle = torch.atan2(vector_norm(cross), torch.dot(a_primary, b_primary))
+        if vector_norm(cross) < 1e-8 and angle > torch.pi / 2:  # antiparallel, any perpendicular axis
+            basis = torch.eye(3, device=a.device, dtype=a.dtype)[a_primary.abs().argmin()]
+            cross = torch.linalg.cross(a_primary, basis)
         rot_primary = _axisangle_to_matrix(cross, angle)
 
         if n_vecs == 1:
-            return rot_primary.to(dtype), torch.tensor(0.0, device=a.device, dtype=dtype)
+            rssd = (a[0].norm() - b[0].norm()).abs() * weights[0].sqrt() if not inf_mask.any() else a.new_zeros(())
+            return rot_primary.to(dtype), rssd.to(dtype)
 
         a_secondary, b_secondary = a[~inf_mask], b[~inf_mask]
         sec_w = weights[~inf_mask]
@@ -341,11 +345,13 @@ def _align_vectors(
 
     corr_mat = torch.einsum('i j, i k, i -> j k', a, b, weights)
     u, s, vt = cast(tuple[torch.Tensor, torch.Tensor, torch.Tensor], torch.linalg.svd(corr_mat))
+    if (u @ vt).det() < 0 and not allow_improper:
+        signs = s.new_tensor([1, 1, -1])
+        u = u * signs
+        s = s * signs
+
     if s[1] + s[2] < 1e-16 * s[0]:
         warnings.warn('Optimal rotation is not uniquely or poorly defined for the given sets of vectors.', stacklevel=2)
-
-    if (u @ vt).det() < 0 and not allow_improper:
-        u[:, -1] *= -1
 
     rot_optimal = (u @ vt).to(dtype)
     rssd = ((weights * (b**2 + a**2).sum(dim=1)).sum() - 2 * s.sum()).clamp_min(0.0).sqrt().to(dtype)
@@ -363,7 +369,7 @@ def _align_vectors(
 
 def _axisangle_to_matrix(axis: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
     """Compute a rotation matrix using Rodrigues' rotation formula."""
-    axis = F.normalize(axis, dim=-1, eps=1e-6)
+    axis = F.normalize(axis, dim=-1, eps=torch.finfo(axis.dtype).eps)
     cos, sin = torch.cos(angle), torch.sin(angle)
     t = 1 - cos
     q, r, s = axis.unbind(-1)
@@ -474,7 +480,7 @@ class Rotation(torch.nn.Module, Iterable['Rotation']):
 
         if normalize:
             norms = vector_norm(quaternions_, dim=-1, keepdim=True)
-            if torch.any(torch.isclose(norms.float(), torch.tensor(0.0))):
+            if torch.any(torch.isclose(norms, torch.zeros_like(norms))):
                 raise ValueError('Found zero norm quaternion in `quaternions`.')
             quaternions_ = quaternions_ / norms
         elif copy:
@@ -791,6 +797,10 @@ class Rotation(torch.nn.Module, Iterable['Rotation']):
         seq = seq.lower()
 
         angles = torch.as_tensor(angles)
+        if angles.is_complex():
+            raise ValueError('Angles should be real numbers.')
+        if not angles.is_floating_point():
+            angles = angles.to(torch.get_default_dtype())
         if degrees:
             angles = torch.deg2rad(angles)
         if n_axes == 1 and angles.ndim == 0:
@@ -1159,6 +1169,7 @@ class Rotation(torch.nn.Module, Iterable['Rotation']):
         if not all(isinstance(x, Rotation) for x in rotations_):
             raise TypeError('input must contain Rotation objects only')
 
+        dim = normalize_index(max(1, len(rotations_[0].shape)), dim)
         quats = torch.cat([torch.atleast_2d(x.as_quat(improper='ignore')) for x in rotations_], dim=dim)
         inversions = torch.cat([torch.atleast_1d(x._is_improper) for x in rotations_], dim=dim)
         return cls(quats, normalize=False, copy=False, inversion=inversions, reflection=False)
@@ -1497,12 +1508,12 @@ class Rotation(torch.nn.Module, Iterable['Rotation']):
         then the identity rotation is returned, and if `n == -1` then
         ``p.inv()`` is returned.
 
-        For improper rotations, the power of a rotation with a reflection is
-        equivalent to the power of the rotation without the reflection, followed
-        by an reflection if the power is integer and odd. If the power is
-        non-integer, the reflection is never applied.
-        This means that, for example a 0.5 power of a rotation with a reflection
-        applied twice will result in a rotation without a reflection.
+        For improper rotations, the power of a rotation with an inversion is
+        equivalent to the power of the rotation without the inversion, followed
+        by an inversion if the power is integer and odd. If the power is
+        non-integer, the inversion is never applied.
+        This means that, for example a 0.5 power of a rotation with an inversion
+        applied twice will result in a rotation without an inversion.
 
         Note that fractional powers `n` which effectively take a root of
         rotation, do so using the shortest path smallest representation of that
@@ -1527,11 +1538,11 @@ class Rotation(torch.nn.Module, Iterable['Rotation']):
             else:
                 return self.__class__(self._quaternions, inversion=self._is_improper, copy=True)
         elif math.isclose(round(n), n) and round(n) % 2:
-            improper: torch.Tensor | bool = self._is_improper
+            improper: torch.Tensor | bool = self._is_improper[0] if self._single else self._is_improper.clone()
         else:
             improper = False
 
-        return Rotation.from_rotvec(n * self.as_rotvec(), reflection=improper)
+        return Rotation.from_rotvec(n * self.as_rotvec(improper='ignore'), inversion=improper)
 
     def inv(self) -> Self:
         """Invert this rotation.
