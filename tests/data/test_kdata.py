@@ -751,6 +751,18 @@ def test_KData_to_file(ismrmrd_cart, tmp_path_factory):
     assert kdata.header.recon_matrix == kdata_reload.header.recon_matrix
 
 
+@pytest.mark.parametrize('vendor', ['Siemens', 'OSI2'])
+def test_KData_to_file_constant_data(ismrmrd_cart, tmp_path, vendor: str) -> None:
+    """Constant and conjugated data is written correctly."""
+    kdata = KData.from_file(ismrmrd_cart.filename, DummyTrajectory())
+    expected = torch.full_like(kdata.data, 1 - 2j)
+    kdata.header.vendor = vendor
+    kdata = KData(header=kdata.header, data=torch.full_like(kdata.data, 1 + 2j).conj(), traj=kdata.traj)
+    kdata.to_file(tmp_path / 'constant.h5')
+    actual = KData.from_file(tmp_path / 'constant.h5', DummyTrajectory())
+    torch.testing.assert_close(actual.data.broadcast_to(expected.shape), expected)
+
+
 def test_KData_repr(consistently_shaped_kdata: KData) -> None:
     actual_repr = repr(consistently_shaped_kdata)
     actual_str = str(consistently_shaped_kdata)

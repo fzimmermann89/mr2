@@ -731,7 +731,7 @@ class KData(Dataclass):
         if Path(filename).exists():
             raise FileExistsError(f'{filename} already exists.')
         header = self.header.to_ismrmrd()
-        header.acquisitionSystemInformation.receiverChannels = self.data.shape[-4]
+        header.acquisitionSystemInformation.receiverChannels = self.shape[-4]
 
         # For the k-space center of k1 and k2 we can only make an educated guess on where it is:
         # k-space point closest to 0
@@ -751,10 +751,13 @@ class KData(Dataclass):
             convert_time_stamp = convert_time_stamp_to_siemens  # 2.5ms time steps
 
         flattened = self.rearrange('... coils k2 k1 k0 -> (... k2 k1) coils 1 1 k0')
-        n_acquisitions, n_coils, _, _, n_k0 = flattened.shape
-        # Siemens assumes a fft to go from k-space to image space
-        data = flattened.data.conj_physical() if self.header.vendor.lower() == 'siemens' else flattened.data
-        data = rearrange(torch.view_as_real(data), 'acquisitions coils 1 1 k0 real -> acquisitions (coils k0 real)')
+        *n_other, n_coils, n_k2, n_k1, n_k0 = self.shape
+        n_acquisitions = prod(n_other) * n_k2 * n_k1
+        data = flattened.data.broadcast_to(n_acquisitions, n_coils, 1, 1, n_k0)
+        if self.header.vendor.lower() == 'siemens':
+            data = data.conj()  # Siemens assumes a fft to go from k-space to image space
+        data = torch.view_as_real(data.resolve_conj())
+        data = rearrange(data, 'acquisitions coils 1 1 k0 real -> acquisitions (coils k0 real)')
         traj = flattened.traj.as_tensor(-1).flip(-1)  # zyx -> xyz
         traj = traj.broadcast_to(n_acquisitions, 1, 1, 1, n_k0, 3).flatten(1)
 

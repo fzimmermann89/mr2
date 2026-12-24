@@ -21,12 +21,20 @@ def reduce_repeat(tensor: torch.Tensor, tol: float = 1e-6, dim: Sequence[int] | 
     """
     if dim is not None:
         dim = normalize_indices(tensor.ndim, dim, unique=False)
-    values = torch.view_as_real(tensor.resolve_conj()) if tensor.is_complex() else tensor
+    if tensor.numel() == 0:
+        return tensor
+
+    values = tensor
+    if values.is_conj():
+        values = values.conj()  # conjugation does not change the result
+    if values.is_complex():
+        values = torch.view_as_real(values)
 
     def is_constant(x: torch.Tensor, d: int) -> bool:
+        if not x.is_floating_point():
+            return bool((x == x.narrow(d, 0, 1)).all())
         low, high = x.aminmax(dim=d)
-        # exact comparison of integers and booleans, as their difference can overflow
-        return bool(((high - low <= tol) if x.is_floating_point() else (high == low)).all())
+        return bool((high - low <= tol).all())
 
     def can_be_singleton(d: int) -> bool:
         if dim is not None and d not in dim:
