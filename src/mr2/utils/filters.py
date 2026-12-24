@@ -150,7 +150,7 @@ def uniform_filter(
     """Smooth a tensor by averaging a rectangular neighborhood.
 
     Each selected axis uses a constant kernel whose coefficients sum to one.
-    Window widths larger than the corresponding input axis are clipped to its length.
+    Window widths larger than the corresponding input axis are clipped to its length, unless `pad_mode` is 'none'.
 
     Parameters
     ----------
@@ -182,12 +182,14 @@ def uniform_filter(
         raise ValueError('Must provide matching length width and dim arguments. ')
     if not (x.is_floating_point() or x.is_complex()):
         x = x.to(torch.get_default_dtype())
-    widths = [min(w, x.shape[d]) for w, d in zip(width.tolist(), dim, strict=True)]
+    widths = width.tolist()
     if pad_mode != 'none':
+        widths = [min(w, x.shape[d]) for w, d in zip(widths, dim, strict=True)]
         pad = [p for w in widths for p in ((w - 1) // 2, w // 2)]
         x = pad_nd(x, pad, dims=normalize_indices(x.ndim, dim), mode=pad_mode, value=pad_value)
     for w, d in zip(widths, dim, strict=True):
-        x = x.unfold(d, w, 1).mean(-1)
+        if w > 1:
+            x = x.unfold(d, w, 1).mean(-1)
     return x
 
 

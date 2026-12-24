@@ -103,8 +103,8 @@ def ssim3d(
         maximum = torch.nn.functional.max_pool3d(tensor, kernel_size=window, stride=1)
         return maximum.reshape(*leading_shape, *maximum.shape[-3:])
 
-    mask = torch.ones_like(target, dtype=torch.bool) if weight is None else weight > 0
     if weight is not None:
+        mask = weight > 0
         weight = weight.to(dtype=torch.float32)
         # Set weights to 0 for windows that are not fully inside the mask.
         valid = local_mean(mask.to(dtype=weight.dtype)) == 1
@@ -124,11 +124,16 @@ def ssim3d(
     data_range_ = data_range_.clamp_min(torch.finfo(target.dtype).eps)
 
     # The variances do not depend on an offset. Removing it reduces their numerical error.
-    offset_tgt, offset_img = (
-        x.masked_fill(~mask, 0).sum((-3, -2, -1), keepdim=True) / mask.sum((-3, -2, -1), keepdim=True).clamp_min(1)
-        for x in (target, prediction)
-    )
-    target, prediction = (target - offset_tgt).masked_fill(~mask, 0), (prediction - offset_img).masked_fill(~mask, 0)
+    if weight is None:
+        offset_tgt = target.mean((-3, -2, -1), keepdim=True)
+        offset_img = prediction.mean((-3, -2, -1), keepdim=True)
+        target, prediction = target - offset_tgt, prediction - offset_img
+    else:
+        n_mask = mask.sum((-3, -2, -1), keepdim=True).clamp_min(1)
+        offset_tgt = target.masked_fill(~mask, 0).sum((-3, -2, -1), keepdim=True) / n_mask
+        offset_img = prediction.masked_fill(~mask, 0).sum((-3, -2, -1), keepdim=True) / n_mask
+        target = (target - offset_tgt).masked_fill(~mask, 0)
+        prediction = (prediction - offset_img).masked_fill(~mask, 0)
     mean_tgt = local_mean(target)
     mean_img = local_mean(prediction)
 
