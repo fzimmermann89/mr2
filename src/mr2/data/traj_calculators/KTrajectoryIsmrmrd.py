@@ -6,9 +6,9 @@ from dataclasses import dataclass
 import ismrmrd
 import torch
 
-from mr2.data.Dataclass import Dataclass
 from mr2.data.KTrajectory import KTrajectory
 from mr2.data.SpatialDimension import SpatialDimension
+from mr2.data.traj_calculators.KTrajectoryCalculator import KTrajectoryCalculator
 from mr2.utils.reshape import unsqueeze_at
 
 
@@ -33,7 +33,7 @@ class KTrajectoryIsmrmrd:
     to the encoding matrix, set to `True`. Otherwise, the trajectory is read in as-is.
     """
 
-    _mr2_save_to_group = Dataclass._mr2_save_to_group
+    _mr2_save_to_group = KTrajectoryCalculator._mr2_save_to_group
 
     def __call__(self, acquisitions: Sequence[ismrmrd.Acquisition], encoding_matrix: SpatialDimension) -> KTrajectory:
         """Read out the trajectory from the ISMRMRD data file.

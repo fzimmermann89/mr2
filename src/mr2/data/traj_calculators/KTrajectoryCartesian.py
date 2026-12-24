@@ -1,6 +1,7 @@
 """Cartesian trajectory class."""
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import torch
 
@@ -11,6 +12,7 @@ from mr2.utils import RandomGenerator
 from mr2.utils.reshape import unsqueeze_tensors_left
 
 
+@dataclass
 class KTrajectoryCartesian(KTrajectoryCalculator):
     """Cartesian trajectory."""
 

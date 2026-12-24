@@ -12,7 +12,6 @@ from mr2.data.KTrajectory import KTrajectory
 from mr2.data.SpatialDimension import SpatialDimension
 
 
-@dataclass
 class KTrajectoryCalculator(ABC):
     """Base class for k-space trajectories."""
 
@@ -105,6 +104,7 @@ class KTrajectoryCalculator(ABC):
         return f'{type(self).__name__}()'
 
 
+@dataclass
 class DummyTrajectory(KTrajectoryCalculator):
     """Simple Dummy trajectory that returns zeros.
 

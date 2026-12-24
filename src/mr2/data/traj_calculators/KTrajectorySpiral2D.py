@@ -102,8 +102,8 @@ class KTrajectorySpiral2D(KTrajectoryCalculator):
             1 - (1 - (2 * self.acceleration_per_interleave) / encoding_matrix.x) ** (1 / self.density_factor)
         )  # eq. 10
         max_angle = 2 * torch.pi * n_turns
-        end_time_amplitude = (lam * max_angle) / (max_gradient_gamma * (self.density_factor + 1))  # eq. 5, Tes
-        end_time_slew = (lam / max_slewrate_gamma) ** 0.5 * max_angle / (self.density_factor / 2 + 1)  # eq. 8, Tea
+        end_time_amplitude = (lam * max_angle) / (max_gradient_gamma * (self.density_factor + 1))  # eq. 5, Tea
+        end_time_slew = (lam / max_slewrate_gamma) ** 0.5 * max_angle / (self.density_factor / 2 + 1)  # eq. 8, Tes
 
         transition_time_slew_to_amplitude = (
             end_time_slew ** ((self.density_factor + 1) / (self.density_factor / 2 + 1))

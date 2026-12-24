@@ -35,8 +35,8 @@ class KTrajectoryRpe(KTrajectoryCalculator):
     """
 
     def __post_init__(self) -> None:
-        """Convert the shifts to a tensor."""
-        self.shift_between_rpe_lines = torch.as_tensor(self.shift_between_rpe_lines)
+        """Convert the shifts to a tuple."""
+        self.shift_between_rpe_lines = tuple(torch.as_tensor(self.shift_between_rpe_lines).tolist())
 
     def _apply_shifts_between_rpe_lines(self, radial: torch.Tensor, idx: torch.Tensor) -> torch.Tensor:
         """Shift radial phase encoding lines relative to each other.

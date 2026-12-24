@@ -769,7 +769,8 @@ class Dataclass:
 
             match value:
                 case None:
-                    continue
+                    ds = group.create_dataset(field_name, data=h5py.Empty('f'))
+                    ds.attrs[_MR2_ATTR_PY_TYPE] = 'None'
 
                 case _ if hasattr(value, '_mr2_save_to_group'):
                     subgroup = group.create_group(field_name)
@@ -845,6 +846,8 @@ class Dataclass:
 
                 # Reconstruct Python object based on stored type string
                 match py_type_str:
+                    case 'None':
+                        init_args[field_name] = None
                     case 'torch.Tensor':
                         init_args[field_name] = torch.from_numpy(data)
                     case 'list':
