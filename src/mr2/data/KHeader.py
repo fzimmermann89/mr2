@@ -1,11 +1,13 @@
 """MR raw data / k-space data header dataclass."""
 
+import copy
 import dataclasses
 import datetime as dt
 import warnings
 from collections.abc import Mapping
 from dataclasses import field
 
+import h5py
 import ismrmrd.xsd.ismrmrdschema.ismrmrd as ismrmrdschema
 import torch
 from typing_extensions import Self
@@ -17,7 +19,7 @@ from mr2.data.EncodingLimits import EncodingLimits, Limits
 from mr2.data.KTrajectory import KTrajectory
 from mr2.data.SpatialDimension import SpatialDimension
 from mr2.data.traj_calculators.KTrajectoryCalculator import KTrajectoryCalculator
-from mr2.data.traj_calculators.KTrajectoryIsmrmrd import KTrajectoryIsmrmrd
+from mr2.data.traj_calculators.KTrajectoryEmbedded import KTrajectoryEmbedded
 from mr2.utils.unit_conversion import (
     deg_to_rad,
     lamor_frequency_to_magnetic_field,
@@ -55,7 +57,7 @@ class KHeader(Dataclass):
     acq_info: AcqInfo = field(default_factory=AcqInfo)
     """Information of the acquisitions (i.e. readout lines)."""
 
-    trajectory: KTrajectoryCalculator | KTrajectoryIsmrmrd | KTrajectory | None = None
+    trajectory: KTrajectoryCalculator | KTrajectoryEmbedded | KTrajectory | None = None
     """Trajectory or source used to construct the k-space coordinates."""
 
     lamor_frequency_proton: float | None = None
@@ -109,6 +111,15 @@ class KHeader(Dataclass):
     _misc: dict = field(default_factory=dict)
     """Dictionary with miscellaneous parameters. These parameters are for information purposes only. Reconstruction
     algorithms should not rely on them."""
+
+    def _mr2_save_to_group(self, group: h5py.Group) -> None:
+        """Omit runtime calculators. KData stores the computed coordinates in traj."""
+        if isinstance(self.trajectory, (KTrajectoryCalculator, KTrajectoryEmbedded)):
+            header = copy.copy(self)
+            header.trajectory = None
+            Dataclass._mr2_save_to_group(header, group)
+        else:
+            super()._mr2_save_to_group(group)
 
     @property
     def fa_degree(self) -> torch.Tensor | list[float]:

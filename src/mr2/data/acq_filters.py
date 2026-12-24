@@ -33,13 +33,13 @@ def is_image_acquisition(acquisition: ismrmrd.Acquisition | ismrmrd.AcquisitionH
     return not DEFAULT_IGNORE_FLAGS.value & acquisition.flags
 
 
-def is_noise_acquisition(acquisition: ismrmrd.Acquisition) -> bool:
+def is_noise_acquisition(acquisition: ismrmrd.Acquisition | ismrmrd.AcquisitionHeader) -> bool:
     """Test if acquisition contains noise measurements.
 
     Parameters
     ----------
     acquisition
-        ISMRMRD acquisition
+        ISMRMRD acquisition or acquisition header
 
     Returns
     -------
@@ -48,13 +48,13 @@ def is_noise_acquisition(acquisition: ismrmrd.Acquisition) -> bool:
     return AcqFlags.ACQ_IS_NOISE_MEASUREMENT.value & acquisition.flags
 
 
-def is_coil_calibration_acquisition(acquisition: ismrmrd.Acquisition) -> bool:
+def is_coil_calibration_acquisition(acquisition: ismrmrd.Acquisition | ismrmrd.AcquisitionHeader) -> bool:
     """Test if acquisitions was obtained for coil calibration.
 
     Parameters
     ----------
     acquisition
-        ISMRMRD acquisition
+        ISMRMRD acquisition or acquisition header
 
     Returns
     -------
@@ -62,6 +62,10 @@ def is_coil_calibration_acquisition(acquisition: ismrmrd.Acquisition) -> bool:
     """
     coil_calibration_flag = AcqFlags.ACQ_IS_PARALLEL_CALIBRATION | AcqFlags.ACQ_IS_PARALLEL_CALIBRATION_AND_IMAGING
     return coil_calibration_flag.value & acquisition.flags
+
+
+FLAG_FILTERS = (is_image_acquisition, is_noise_acquisition, is_coil_calibration_acquisition)
+"""Predicates that only need acquisition flags and can run before reading samples."""
 
 
 def has_n_coils(n_coils: int, acquisition: ismrmrd.Acquisition) -> bool:

@@ -2,7 +2,7 @@
 
 import re
 import struct
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
@@ -11,7 +11,7 @@ import numpy as np
 from ismrmrd import xsd
 from scipy.spatial.transform import Rotation
 
-from mr2.data.acq_filters import is_image_acquisition
+from mr2.data.acq_filters import FLAG_FILTERS, is_image_acquisition
 from mr2.data.ismrmrd_header import make_header
 
 __all__ = ['read_twix']
@@ -19,6 +19,9 @@ __all__ = ['read_twix']
 _PROTOCOL_BUFFERS = (b'Config', b'Dicom', b'Meas', b'MeasYaps', b'Phoenix')
 
 # Bits in the Siemens measurement data header (MDH) evaluation mask.
+_PATREFSCAN = 1 << 22
+_PATREFANDIMASCAN = 1 << 23
+_NOISEADJSCAN = 1 << 25
 _FLAGS = (
     (1, ismrmrd.ACQ_IS_RTFEEDBACK_DATA),
     (1, ismrmrd.ACQ_IS_NAVIGATION_DATA),
@@ -268,7 +271,7 @@ def is_twix_file(path: Path) -> bool:
 def acquisition_header(
     mdh: bytes, layout: TwixLayout, mask: int, samples: int, channels: int, dwell_us: float
 ) -> ismrmrd.AcquisitionHeader:
-    """Map the Siemens scan header and evaluation mask to ISMRMRD counters, flags and geometry."""
+    """Read the fields needed for scan selection and the measurement header."""
     mask_offset = layout.mask
     uid, counter, timestamp, pmu = struct.unpack_from('<4I', mdh, 4)
     acq = ismrmrd.AcquisitionHeader(
@@ -285,8 +288,15 @@ def acquisition_header(
     for bit, flag in _FLAGS:
         if mask & (1 << bit):
             acq.setFlag(flag)
-    if mask & (1 << 22) and not mask & (1 << 23):
+    if mask & _PATREFSCAN and not mask & _PATREFANDIMASCAN:
         acq.setFlag(ismrmrd.ACQ_IS_PARALLEL_CALIBRATION)
+    acq.idx.user[5:7] = struct.unpack_from('<HH', mdh, mask_offset + 56)
+    return acq
+
+
+def fill_geometry_and_counters(acq: ismrmrd.AcquisitionHeader, mdh: bytes, layout: TwixLayout) -> None:
+    """Decode counters and geometry only for selected scans."""
+    mask_offset = layout.mask
     idx = acq.idx
     (
         idx.kspace_encode_step_1,
@@ -301,7 +311,6 @@ def acquisition_header(
         *user,
     ) = struct.unpack_from('<14H', mdh, mask_offset + 12)
     idx.user[:5] = user
-    idx.user[5:7] = struct.unpack_from('<HH', mdh, mask_offset + 56)
     acq.discard_pre, acq.discard_post, acq.center_sample = struct.unpack_from('<3H', mdh, mask_offset + 40)
     if acq.discard_pre + acq.discard_post >= acq.number_of_samples:
         raise ValueError('Twix discard counts leave no samples.')
@@ -319,7 +328,6 @@ def acquisition_header(
     acq.patient_table_position[:] = (
         (0, 0, struct.unpack_from('<H', mdh, 126)[0]) if layout is _VB else struct.unpack_from('<3i', mdh, 24)
     )
-    return acq
 
 
 def noise_dwell_us(params: dict[str, str], samples: int, layout: TwixLayout) -> float:
@@ -332,15 +340,8 @@ def noise_dwell_us(params: dict[str, str], samples: int, layout: TwixLayout) -> 
     return 1e6 / samples / 130 if layout is _VB else int(76800 / samples) / 10
 
 
-def iter_headers(
-    file: BinaryIO, offset: int, end: int, layout: TwixLayout, params: dict[str, str]
-) -> Iterator[tuple[ismrmrd.AcquisitionHeader, int]]:
-    """Yield scan headers and absolute offsets of their channel blocks."""
-    try:
-        dwell = float(params['sRXSPEC.alDwellTime[0]']) / 1000
-    except KeyError as exc:
-        raise ValueError(f'Missing Twix protocol parameter {exc}.') from exc
-
+def iter_mdhs(file: BinaryIO, offset: int, end: int, layout: TwixLayout) -> Iterator[tuple[bytes, int, int, int, int]]:
+    """Walk scan headers without reading channel data or decoding geometry."""
     header_size = layout.scan_header or layout.channel_header
     while offset < end:
         start = offset
@@ -360,17 +361,32 @@ def iter_headers(
         expected = layout.scan_header + channels * (layout.channel_header + samples * 8)
         if not samples or not channels or length != expected:
             raise ValueError(f'Unsupported Twix channel layout at offset {start}.')
-        sample_time = noise_dwell_us(params, samples, layout) if mask & (1 << 25) else dwell
-        yield acquisition_header(mdh, layout, mask, samples, channels, sample_time), start + layout.scan_header
+        yield mdh, mask, samples, channels, start + layout.scan_header
 
 
 def iter_acquisitions(
-    path: Path, offset: int, end: int, layout: TwixLayout, params: dict[str, str]
+    path: Path,
+    offset: int,
+    end: int,
+    layout: TwixLayout,
+    params: dict[str, str],
+    criterion: Callable[[ismrmrd.Acquisition], bool] | None,
 ) -> Iterator[ismrmrd.Acquisition]:
     """Read the channel payload for each scan in file order."""
+    try:
+        dwell = float(params['sRXSPEC.alDwellTime[0]']) / 1000
+    except KeyError as exc:
+        raise ValueError(f'Missing Twix protocol parameter {exc}.') from exc
+
+    # Custom predicates may need channel data. Built-in flag filters only need the header.
+    header_filter = next((f for f in FLAG_FILTERS if criterion is f), None)
     with path.open('rb') as file:
-        for head, data_offset in iter_headers(file, offset, end, layout, params):
-            channels, samples = head.active_channels, head.number_of_samples
+        for mdh, mask, samples, channels, data_offset in iter_mdhs(file, offset, end, layout):
+            sample_time = noise_dwell_us(params, samples, layout) if mask & _NOISEADJSCAN else dwell
+            head = acquisition_header(mdh, layout, mask, samples, channels, sample_time)
+            if header_filter is not None and not header_filter(head):
+                continue
+            fill_geometry_and_counters(head, mdh, layout)
             stride = layout.channel_header + samples * 8
             file.seek(data_offset)
             # A writable strided view skips channel headers without copying the samples.
@@ -378,10 +394,17 @@ def iter_acquisitions(
             if file.readinto(data) != len(data):
                 raise ValueError('Truncated Twix channel data.')
             values = np.ndarray((channels, samples), '<c8', data, layout.channel_header, (stride, 8))
-            yield ismrmrd.Acquisition(head=head, data=values)
+            acquisition = ismrmrd.Acquisition(head=head, data=values)
+            if header_filter is not None or criterion is None or criterion(acquisition):
+                yield acquisition
 
 
-def read_twix(path: str | Path, *, measurement: int = -1) -> tuple[xsd.ismrmrdHeader, Iterator[ismrmrd.Acquisition]]:
+def read_twix(
+    path: str | Path,
+    *,
+    measurement: int = -1,
+    acquisition_filter_criterion: Callable[[ismrmrd.Acquisition], bool] | None = None,
+) -> tuple[xsd.ismrmrdHeader, Iterator[ismrmrd.Acquisition]]:
     """Read a Siemens Twix measurement in acquisition order, including noise and reference scans.
 
     Parameters
@@ -390,10 +413,14 @@ def read_twix(path: str | Path, *, measurement: int = -1) -> tuple[xsd.ismrmrdHe
         VB or VD .dat file with ASCCONV protocol parameters.
     measurement
         Zero-based measurement index. Negative indices count from the end.
+    acquisition_filter_criterion
+        Optional acquisition predicate. Built-in flag filters skip unrelated channel data.
 
     Returns
     -------
-        ISMRMRD header and a single-pass iterator over unfiltered acquisitions.
+        ISMRMRD header and a single-pass iterator over selected acquisitions.
+        The encoding's parallelImaging calibration mode reports separate, embedded
+        or both (other) reference scans. It is absent when no PAT scans are flagged.
         The header can contain the patient name from the scanner protocol.
 
     Raises
@@ -411,11 +438,30 @@ def read_twix(path: str | Path, *, measurement: int = -1) -> tuple[xsd.ismrmrdHe
             file.seek(start)
             buffers[name] = read_exact(file, size).decode('latin1')
         params = parse_protocol(buffers)
-        # Calibration readouts may have different lengths and encoding centers.
-        scans = (head for head, _ in iter_headers(file, offset, end, layout, params))
-        first = next(scans, None)
+        # Inspect flags even after the first image. PAT references can follow imaging.
+        first = image = None
+        separate = embedded = False
+        for mdh, mask, samples, channels, _ in iter_mdhs(file, offset, end, layout):
+            if mask & _PATREFANDIMASCAN:
+                embedded = True
+            elif mask & _PATREFSCAN:
+                separate = True
+            if image is None:
+                head = acquisition_header(mdh, layout, mask, samples, channels, 0)
+                if first is None:
+                    first = head
+                if is_image_acquisition(head):
+                    image = head
         if first is None:
             raise ValueError('No acquisitions in Twix measurement.')
-        # Noise-only measurements still need a representative header.
-        image = first if is_image_acquisition(first) else next(filter(is_image_acquisition, scans), first)
-    return twix_header(params, image), iter_acquisitions(path, offset, end, layout, params)
+    header = twix_header(params, image if image is not None else first)
+    if separate or embedded:
+        mode = xsd.calibrationModeType
+        header.encoding[0].parallelImaging = xsd.parallelImagingType(
+            accelerationFactor=xsd.accelerationFactorType(
+                kspace_encoding_step_1=int(params.get('sPat.lAccelFactPE', '1')),
+                kspace_encoding_step_2=int(params.get('sPat.lAccelFact3D', '1')),
+            ),
+            calibrationMode=mode.OTHER if separate and embedded else mode.SEPARATE if separate else mode.EMBEDDED,
+        )
+    return header, iter_acquisitions(path, offset, end, layout, params, acquisition_filter_criterion)

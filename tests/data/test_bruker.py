@@ -6,8 +6,10 @@ import ismrmrd
 import numpy as np
 import pytest
 import torch
-from mr2.data import KData, KTrajectory, SpatialDimension, read_bruker
-from mr2.data.traj_calculators import KTrajectoryCartesian, KTrajectoryIsmrmrd
+from mr2.data import KData, KTrajectory, SpatialDimension, detect_file_format, read_bruker
+from mr2.data.traj_calculators import KTrajectoryCartesian, KTrajectoryEmbedded, KTrajectoryIsmrmrd, KTrajectoryPulseq
+
+from tests.data import PulseqRadialTestSeq
 
 
 @pytest.fixture
@@ -103,7 +105,8 @@ def test_bruker_spoke_filter(scan: Path) -> None:
     torch.testing.assert_close(subset.traj.ky.flatten(), torch.tensor([0.0, 1.0]))
     assert isinstance(subset.header.trajectory, KTrajectoryIsmrmrd)
     assert subset.header.trajectory.normalize
-    raw = KData.from_file(scan, KTrajectoryIsmrmrd(normalize=False))
+    assert KTrajectoryIsmrmrd is KTrajectoryEmbedded
+    raw = KData.from_file(scan, KTrajectoryEmbedded())
     torch.testing.assert_close(raw.traj.kx.squeeze(), torch.tensor([[0.0, 1.0], [0.0, 2.0]]))
     scaled = KData.from_file(
         scan,
@@ -121,7 +124,8 @@ def test_bruker_missing_trajectory(scan: Path) -> None:
         KData.from_file(scan)
 
 
-def test_bruker_spiral_window(scan: Path) -> None:
+@pytest.fixture
+def spiral(scan: Path) -> Path:
     """Align packed coordinates to each FID and keep pre- and post-samples in the raw data."""
     acqp = scan / 'acqp'
     acqp.write_text(acqp.read_text().replace('4 2', '8 2'))
@@ -134,14 +138,66 @@ def test_bruker_spiral_window(scan: Path) -> None:
 """)
     coords = np.array([[0, 0], [1, 0], [0, 0], [0, 1]], dtype='>f8')
     np.pad(coords, ((0, 4), (0, 0))).astype('>f8').tofile(scan / 'traj')
-    _, acquisitions = read_bruker(scan)
-    for acq, expected in zip(acquisitions, coords.reshape(2, 2, 2), strict=True):
+    return scan
+
+
+def test_bruker_spiral_window(spiral: Path) -> None:
+    """Align the packed coordinates with each raw FID."""
+    _, acquisitions = read_bruker(spiral)
+    for acq, expected in zip(acquisitions, ([[0, 0], [1, 0]], [[0, 0], [0, 1]]), strict=True):
         assert (acq.discard_pre, acq.discard_post, acq.center_sample) == (1, 1, 1)
         np.testing.assert_array_equal(acq.traj[1:3], expected)
-    kdata = KData.from_file(scan)
+    kdata = KData.from_file(spiral)
     assert kdata.data.shape[-2:] == (2, 2)
     torch.testing.assert_close(kdata.data[0, 0, 0, 0], torch.tensor([2 + 3j, 4 + 5j]))
     torch.testing.assert_close(kdata.traj.ky.squeeze(), torch.tensor([[0.0, 0.0], [0.0, 2.0]]))
+
+
+def test_bruker_spiral_override(spiral: Path) -> None:
+    """A replacement describes the retained samples. Full ADC coordinates require an explicit bypass."""
+    full = torch.arange(8, dtype=torch.float32).reshape(2, 1, 1, 1, 4)
+    zeros = torch.zeros(1, 1, 1, 1, 1)
+    cropped = KTrajectory(kz=zeros, ky=zeros, kx=full[..., 1:3])
+    seen = []
+
+    def keep(acq):
+        seen.append((acq.discard_pre, acq.discard_post, acq.center_sample))
+        return True
+
+    data = KData.from_file(spiral, cropped, acquisition_filter_criterion=keep)
+    assert seen == [(1, 1, 1), (1, 1, 1)]
+    torch.testing.assert_close(data.data, KData.from_file(spiral).data)
+    torch.testing.assert_close(data.traj.kx.squeeze(), full[..., 1:3].squeeze())
+    external = KTrajectory(kz=zeros, ky=zeros, kx=full)
+    with pytest.raises(ValueError, match='Trajectory shape'):
+        KData.from_file(spiral, external)
+    raw = KData.from_ismrmrd(*read_bruker(spiral, use_trajectory=False), external)
+    torch.testing.assert_close(raw.traj.kx.squeeze(), full.squeeze())
+    torch.testing.assert_close(raw.data[..., 1:3], data.data)
+    (spiral / 'traj').unlink()
+    torch.testing.assert_close(KData.from_file(spiral, external).data, raw.data)
+
+
+def test_bruker_spiral_pulseq(spiral: Path) -> None:
+    """Pulseq ADC counts must match the selected readout window."""
+    path = spiral / 'test.seq'
+    PulseqRadialTestSeq(str(path), n_k0=2, n_spokes=2)
+    torch.testing.assert_close(KData.from_file(spiral, KTrajectoryPulseq(path)).data, KData.from_file(spiral).data)
+    PulseqRadialTestSeq(str(path), n_k0=4, n_spokes=2)
+    with pytest.raises(ValueError, match='Pulseq ADC sample count'):
+        KData.from_file(spiral, KTrajectoryPulseq(path))
+
+
+def test_bruker_ambiguous_window(spiral: Path) -> None:
+    """Two matching ADC windows cannot identify the imaging samples."""
+    method = spiral / 'method'
+    method.write_text(
+        method.read_text()
+        .replace('-1 0 0.1 1 -1 0 0 1', '0 0.1 0 0.1 0 0 0 0')
+        .replace('-1 0 0 1 -1 0 0.1 1', '0 0 0 0 0 0.1 0 0.1')
+    )
+    with pytest.raises(ValueError, match='Ambiguous'):
+        KData.from_file(spiral)
 
 
 def test_bruker_paired_zte(scan: Path) -> None:
@@ -156,9 +212,10 @@ def test_bruker_paired_zte(scan: Path) -> None:
 
 
 def test_bruker_external_trajectory(scan: Path) -> None:
-    """An explicit trajectory bypasses the sidecar and preserves Cartesian encoding steps."""
+    """Invalid sidecars do not prevent explicit Cartesian reconstruction."""
     (scan / 'traj').write_bytes(b'invalid')
-    kdata = KData.from_file(scan, KTrajectoryCartesian())
+    with pytest.warns(UserWarning, match='Ignoring invalid Bruker traj'):
+        kdata = KData.from_file(scan, KTrajectoryCartesian())
     assert kdata.header.acq_info.idx.k1.flatten().tolist() == [1, 3]
     torch.testing.assert_close(kdata.traj.ky.flatten(), torch.tensor([-1.0, 1.0]))
 
@@ -247,6 +304,7 @@ def test_from_file_bruker(scan: Path, raw_name: str) -> None:
     trajectory = KTrajectoryCartesian()
     expected = KData.from_ismrmrd(*read_bruker(scan), trajectory)
     for path in (scan, raw):
+        assert detect_file_format(path) == 'bruker'
         result = KData.from_file(path, trajectory)
         torch.testing.assert_close(result.data, expected.data)
         torch.testing.assert_close(result.traj.as_tensor(), expected.traj.as_tensor())

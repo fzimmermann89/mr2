@@ -3,9 +3,7 @@
 import copy
 import datetime
 import warnings
-from collections import deque
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
-from contextlib import contextmanager, nullcontext
 from importlib.metadata import version
 from math import prod
 from os import PathLike
@@ -16,7 +14,6 @@ from xml.etree import ElementTree as ET
 
 import h5py
 import ismrmrd
-import ismrmrd.serialization
 import numpy as np
 import torch
 from einops import rearrange
@@ -42,19 +39,21 @@ from mr2.data.bart import (
     to_bart_layout,
     write_bart,
 )
-from mr2.data.bruker import decode_scan, is_bruker_scan
+from mr2.data.bruker import decode_scan
 from mr2.data.Dataclass import Dataclass
 from mr2.data.EncodingLimits import EncodingLimits
 from mr2.data.enums import AcqFlags, BartDimension
 from mr2.data.KHeader import KHeader
 from mr2.data.KNoise import KNoise
+from mr2.data.kspace_io import KSpaceFormat, _open_ismrmrd_stream, detect_file_format, read_ismrmrd_stream
 from mr2.data.KTrajectory import KTrajectory
 from mr2.data.Rotation import Rotation
 from mr2.data.SpatialDimension import SpatialDimension
 from mr2.data.traj_calculators.KTrajectoryCalculator import KTrajectoryCalculator
-from mr2.data.traj_calculators.KTrajectoryIsmrmrd import KTrajectoryIsmrmrd
+from mr2.data.traj_calculators.KTrajectoryEmbedded import KTrajectoryEmbedded
+from mr2.data.traj_calculators.KTrajectoryPulseq import KTrajectoryPulseq
 from mr2.data.traj_calculators.KTrajectorySunflowerGoldenRpe import KTrajectorySunflowerGoldenRpe
-from mr2.data.twix import is_twix_file, read_twix
+from mr2.data.twix import read_twix
 from mr2.utils.filters import gaussian_window, hann_window, radial_hann_window
 from mr2.utils.reshape import normalize_index, normalize_indices
 from mr2.utils.summarize import summarize_object
@@ -95,37 +94,6 @@ OTHER_LABELS = (
 )
 
 T = TypeVar('T', Rotation, torch.Tensor, Rotation | torch.Tensor)
-
-
-class _ReadExact:
-    """Read full protocol fields from blocking streams that return short reads."""
-
-    def __init__(self, stream: BinaryIO) -> None:
-        """Wrap a binary stream."""
-        self.stream = stream
-
-    def read(self, size: int) -> bytes:
-        """Read size bytes or stop at EOF."""
-        chunks = []
-        while size:
-            chunk = self.stream.read(size)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            size -= len(chunk)
-        return b''.join(chunks)
-
-
-@contextmanager
-def _open_ismrmrd_stream(
-    filename: str | PathLike | BinaryIO,
-) -> Generator[ismrmrd.serialization.ProtocolDeserializer, None, None]:
-    """Open a protocol reader, leaving caller-owned streams open."""
-    with (
-        Path(filename).open('rb') if isinstance(filename, (str, PathLike)) else nullcontext(filename) as stream,
-        ismrmrd.serialization.ProtocolDeserializer(cast(BinaryIO, _ReadExact(stream))) as reader,
-    ):
-        yield reader
 
 
 class KData(Dataclass):
@@ -181,12 +149,12 @@ class KData(Dataclass):
     def from_file(
         cls,
         filename: FileOrPath | BinaryIO,
-        trajectory: KTrajectoryCalculator | KTrajectory | KTrajectoryIsmrmrd | None = None,
+        trajectory: KTrajectoryCalculator | KTrajectory | KTrajectoryEmbedded | None = None,
         header_overwrites: Mapping[str, object] | None = None,
         dataset_idx: int = -1,
         acquisition_filter_criterion: Callable[[ismrmrd.Acquisition], bool] | None = is_image_acquisition,
         *,
-        file_format: Literal['mr2', 'ismrmrd-hdf5', 'ismrmrd-stream', 'twix', 'bruker'] | None = None,
+        file_format: KSpaceFormat | None = None,
     ) -> Self:
         """Load k-space data from MR2, ISMRMRD, Siemens Twix or Bruker ParaVision.
 
@@ -200,11 +168,13 @@ class KData(Dataclass):
             File path, Bruker scan directory or binary file-like object.
         trajectory
             Required for Twix and ISMRMRD. Bruker defaults to its stored trajectory,
-            normalized to the encoding matrix before filtering. An explicit calculator
-            or KTrajectory bypasses the Bruker trajectory file.
+            normalized to the encoding matrix before filtering. Explicit coordinates or
+            calculators replace the coordinates but retain valid Bruker readout windows.
+            Use read_bruker(use_trajectory=False) with from_ismrmrd for full ADC data.
             MR2 files contain their own trajectory.
             A KTrajectory should have shape `(acquisitions 1 1 1 k0)` and match the selected acquisitions,
-            with discarded readout samples already removed.
+            with discarded readout samples already removed. For Pulseq, the sequence must
+            match the retained readouts in order and sample count. Only the count is checked.
         header_overwrites
             dictionary of key-value pairs to overwrite the header
         dataset_idx
@@ -216,36 +186,27 @@ class KData(Dataclass):
             Override detection with ``'mr2'``, ``'ismrmrd-hdf5'``, ``'ismrmrd-stream'``, ``'twix'`` or ``'bruker'``.
         """
         path = Path(filename) if isinstance(filename, (str, PathLike)) else None
-        if path is not None and not path.exists():
-            raise FileNotFoundError(path)
         if file_format is None:
-            if path is not None and not h5py.is_hdf5(path):
-                if is_bruker_scan(path):
-                    file_format = 'bruker'
-                elif is_twix_file(path):
-                    file_format = 'twix'
-                elif path.is_dir():
-                    raise ValueError(
-                        f'Expected a Bruker scan directory with acqp, method and fid or rawdata.job0: {path}'
-                    )
-                else:
-                    file_format = 'ismrmrd-stream'
-            else:
-                file_format = 'mr2' if cls._is_mr2_file(filename) else 'ismrmrd-hdf5'
+            file_format = detect_file_format(filename)
+        elif path is not None and not path.exists():
+            raise FileNotFoundError(path)
         header_defaults: dict[str, object] = {}
         match file_format:
             case 'mr2':
                 return super().from_file(filename)
             case 'twix' if path is not None:
-                if trajectory is None or isinstance(trajectory, KTrajectoryIsmrmrd):
+                if trajectory is None or isinstance(trajectory, KTrajectoryEmbedded):
                     raise ValueError('Twix input requires a trajectory calculator or a KTrajectory.')
-                header, acquisitions = read_twix(path, measurement=dataset_idx)
+                header, acquisitions = read_twix(
+                    path, measurement=dataset_idx, acquisition_filter_criterion=acquisition_filter_criterion
+                )
+                acquisition_filter_criterion = None
             case 'bruker' if path is not None:
                 if dataset_idx not in (0, -1):
                     raise IndexError('A Bruker scan path selects a single dataset.')
                 if trajectory is None:
-                    trajectory = KTrajectoryIsmrmrd(normalize=True)
-                if isinstance(trajectory, KTrajectoryIsmrmrd):
+                    trajectory = KTrajectoryEmbedded(normalize=True)
+                if isinstance(trajectory, KTrajectoryEmbedded):
                     matrix = (header_overwrites or {}).get('encoding_matrix')
                     header, acquisitions = decode_scan(
                         path,
@@ -255,9 +216,9 @@ class KData(Dataclass):
                     )
                     # Preserve the source in the header without normalizing the filtered subset again.
                     header_defaults['trajectory'] = trajectory
-                    trajectory = KTrajectoryIsmrmrd()
+                    trajectory = KTrajectoryEmbedded()
                 else:
-                    header, acquisitions = decode_scan(path, source='external')
+                    header, acquisitions = decode_scan(path, source='override')
             case 'twix' | 'bruker':
                 raise TypeError(f'{file_format} input requires a filesystem path.')
             case 'ismrmrd-hdf5' | 'ismrmrd-stream':
@@ -283,13 +244,14 @@ class KData(Dataclass):
             header_overwrites,
             acquisition_filter_criterion,
             header_defaults=header_defaults,
+            use_twix_centers=file_format == 'twix',
         )
 
     @classmethod
     def _from_ismrmrd_hdf5(
         cls,
         filename: FileOrPath,
-        trajectory: KTrajectoryCalculator | KTrajectory | KTrajectoryIsmrmrd,
+        trajectory: KTrajectoryCalculator | KTrajectory | KTrajectoryEmbedded,
         header_overwrites: Mapping[str, object] | None = None,
         dataset_idx: int = -1,
         acquisition_filter_criterion: Callable[[ismrmrd.Acquisition], bool] | None = is_image_acquisition,
@@ -324,7 +286,7 @@ class KData(Dataclass):
     def _from_ismrmrd_stream(
         cls,
         filename: str | PathLike | BinaryIO,
-        trajectory: KTrajectoryCalculator | KTrajectory | KTrajectoryIsmrmrd,
+        trajectory: KTrajectoryCalculator | KTrajectory | KTrajectoryEmbedded,
         header_overwrites: Mapping[str, object] | None = None,
         dataset_idx: int = -1,
         acquisition_filter_criterion: Callable[[ismrmrd.Acquisition], bool] | None = is_image_acquisition,
@@ -339,39 +301,13 @@ class KData(Dataclass):
         header_defaults: dict[str, object] = {}
         if isinstance(filename, (str, PathLike)):
             header_defaults['datetime'] = datetime.datetime.fromtimestamp(Path(filename).stat().st_mtime)
-        trailing: deque[tuple[ismrmrd.xsd.ismrmrdHeader, list[ismrmrd.Acquisition]]] = deque(
-            maxlen=-dataset_idx if dataset_idx < 0 else 1
-        )
-        header = None
-        acquisitions: list[ismrmrd.Acquisition] = []
-        index = 0
-        with _open_ismrmrd_stream(filename) as reader:
-            for obj in reader.deserialize():
-                if isinstance(obj, ismrmrd.xsd.ismrmrdHeader):
-                    if header is not None:
-                        trailing.append((header, acquisitions))
-                        if index == dataset_idx:
-                            break
-                        index += 1
-                    header, acquisitions = obj, []
-                elif isinstance(obj, ismrmrd.Acquisition):
-                    if header is None:
-                        raise ValueError('ISMRMRD stream contains acquisitions before the first header.')
-                    acquisitions.append(obj)
-            else:
-                if header is not None:
-                    trailing.append((header, acquisitions))
-                if not trailing:
-                    raise ValueError('No ISMRMRD header found in stream.')
-                if dataset_idx > index or (dataset_idx < 0 and len(trailing) < -dataset_idx):
-                    raise IndexError('ISMRMRD measurement index out of range.')
-        header, acquisitions = trailing[0]
+        header, acquisitions = read_ismrmrd_stream(filename, dataset_idx, acquisition_filter_criterion)
         return cls.from_ismrmrd(
             header,
             acquisitions,
             trajectory,
             header_overwrites,
-            acquisition_filter_criterion,
+            acquisition_filter_criterion=None,
             header_defaults=header_defaults,
         )
 
@@ -379,7 +315,7 @@ class KData(Dataclass):
     def iter_ismrmrd(
         cls,
         filename: str | PathLike | BinaryIO,
-        trajectory: KTrajectoryCalculator | KTrajectory | KTrajectoryIsmrmrd,
+        trajectory: KTrajectoryCalculator | KTrajectory | KTrajectoryEmbedded,
         header_overwrites: Mapping[str, object] | None = None,
         acquisition_filter_criterion: Callable[[ismrmrd.Acquisition], bool] | None = is_image_acquisition,
     ) -> Generator[Self, None, None]:
@@ -397,7 +333,7 @@ class KData(Dataclass):
         trajectory
             Trajectory source, as in `from_ismrmrd`, applied to each acquisition.
             A precomputed KTrajectory must match one readout, rather than the full measurement.
-            KTrajectoryIsmrmrd must use normalize=False, since normalization requires the full measurement.
+            KTrajectoryEmbedded must use normalize=False, since normalization requires the full measurement.
             KTrajectorySunflowerGoldenRpe also requires a full measurement and cannot be used here.
         header_overwrites
             Header fields to overwrite.
@@ -409,7 +345,7 @@ class KData(Dataclass):
         KData
             K-space data with shape ``(1, coils, 1, 1, samples)``.
         """
-        if isinstance(trajectory, KTrajectoryIsmrmrd) and trajectory.normalize:
+        if isinstance(trajectory, KTrajectoryEmbedded) and trajectory.normalize:
             raise ValueError('Trajectory normalization requires a complete measurement. Use from_file instead.')
         if isinstance(trajectory, KTrajectorySunflowerGoldenRpe):
             raise ValueError('Sunflower shifts require a complete measurement. Use from_file instead.')
@@ -441,11 +377,12 @@ class KData(Dataclass):
         cls,
         ismrmrd_header: ismrmrd.xsd.ismrmrdHeader | str | bytes,
         acquisitions: Iterable[ismrmrd.Acquisition],
-        trajectory: KTrajectoryCalculator | KTrajectory | KTrajectoryIsmrmrd,
+        trajectory: KTrajectoryCalculator | KTrajectory | KTrajectoryEmbedded,
         header_overwrites: Mapping[str, object] | None = None,
         acquisition_filter_criterion: Callable[[ismrmrd.Acquisition], bool] | None = is_image_acquisition,
         *,
         header_defaults: Mapping[str, object] | None = None,
+        use_twix_centers: bool = False,
     ) -> Self:
         """Normalize an ISMRMRD header and acquisitions into sorted k-space data.
 
@@ -468,6 +405,9 @@ class KData(Dataclass):
             Fallback header fields, used only when absent from the ISMRMRD header.
             Header overwrites take precedence, including explicit None values.
             Without a measurement timestamp or a default, datetime remains unknown.
+        use_twix_centers
+            Use the line and partition centers stored in each Twix acquisition's
+            user indices 5 and 6 for trajectory calculations.
         """
         if isinstance(ismrmrd_header, (str, bytes)):
             try:
@@ -546,7 +486,7 @@ class KData(Dataclass):
                 warnings.warn(f'{reason}. Assuming Siemens time stamp format.', stacklevel=1)
 
         for index, values, dimension in ((5, acq_info.idx.user5, 'line'), (6, acq_info.idx.user6, 'partition')):
-            if values.unique().numel() > 1:
+            if not use_twix_centers and values.unique().numel() > 1:
                 warnings.warn(
                     f'The Siemens converter stores the k-space center {dimension} in user {index}. '
                     f'User {index} indices will be ignored.',
@@ -580,8 +520,12 @@ class KData(Dataclass):
 
         # Calculate trajectory and check if it matches the kdata shape
         match trajectory:
-            case KTrajectoryIsmrmrd():
+            case KTrajectoryEmbedded():
                 trajectory_ = trajectory(acquisitions, encoding_matrix=header.encoding_matrix)
+            case KTrajectoryPulseq():
+                trajectory_ = trajectory(
+                    n_k0=n_k0, encoding_matrix=header.encoding_matrix, n_readouts=len(acquisitions)
+                )
             case KTrajectoryCalculator():
                 reversed_readout_mask = (header.acq_info.flags[..., 0] & AcqFlags.ACQ_IS_REVERSE.value).bool()
                 encoding_limits = EncodingLimits.from_ismrmrd_header(ismrmrd_header)
@@ -589,9 +533,9 @@ class KData(Dataclass):
                     n_k0=n_k0,
                     k0_center=k0_center,
                     k1_idx=header.acq_info.idx.k1,
-                    k1_center=encoding_limits.k1.center,
+                    k1_center=header.acq_info.idx.user5 if use_twix_centers else encoding_limits.k1.center,
                     k2_idx=header.acq_info.idx.k2,
-                    k2_center=encoding_limits.k2.center,
+                    k2_center=header.acq_info.idx.user6 if use_twix_centers else encoding_limits.k2.center,
                     reversed_readout_mask=reversed_readout_mask,
                     encoding_matrix=header.encoding_matrix,
                 )
@@ -599,7 +543,7 @@ class KData(Dataclass):
                 trajectory_ = trajectory
             case _:
                 raise TypeError(
-                    'ktrajectory must be KTrajectoryIsmrmrd, KTrajectory or KTrajectoryCalculator'
+                    'ktrajectory must be KTrajectoryEmbedded, KTrajectory or KTrajectoryCalculator'
                     f'not {type(trajectory)}',
                 )
 

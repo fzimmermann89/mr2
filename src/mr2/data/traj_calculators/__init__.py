@@ -4,6 +4,7 @@ from mr2.data.traj_calculators.KTrajectoryCalculator import KTrajectoryCalculato
 from mr2.data.traj_calculators.KTrajectoryRpe import KTrajectoryRpe
 from mr2.data.traj_calculators.KTrajectorySunflowerGoldenRpe import KTrajectorySunflowerGoldenRpe
 from mr2.data.traj_calculators.KTrajectoryRadial2D import KTrajectoryRadial2D
+from mr2.data.traj_calculators.KTrajectoryEmbedded import KTrajectoryEmbedded
 from mr2.data.traj_calculators.KTrajectoryIsmrmrd import KTrajectoryIsmrmrd
 from mr2.data.traj_calculators.KTrajectoryPulseq import KTrajectoryPulseq
 from mr2.data.traj_calculators.KTrajectoryCartesian import KTrajectoryCartesian
@@ -12,6 +13,7 @@ from mr2.data.traj_calculators.KTrajectorySpiral2D import KTrajectorySpiral2D
 __all__ = [
     'KTrajectoryCalculator',
     'KTrajectoryCartesian',
+    'KTrajectoryEmbedded',
     'KTrajectoryIsmrmrd',
     'KTrajectoryPulseq',
     'KTrajectoryRadial2D',

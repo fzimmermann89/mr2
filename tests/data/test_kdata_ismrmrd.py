@@ -8,7 +8,7 @@ import ismrmrd
 import ismrmrd.serialization
 import pytest
 import torch
-from mr2.data import KData
+from mr2.data import KData, KHeader, KNoise, detect_file_format
 from mr2.data.acq_filters import is_image_acquisition
 from mr2.data.traj_calculators import KTrajectoryCartesian, KTrajectoryIsmrmrd
 from mr2.data.traj_calculators.KTrajectoryCalculator import DummyTrajectory
@@ -80,10 +80,16 @@ def test_reader_parity(raw_data, tmp_path) -> None:
     assert not stream.closed
     stream_path = tmp_path / 'serialized.mrd'
     stream_path.write_bytes(stream.getvalue())
+    assert detect_file_format(stream_path) == 'ismrmrd-stream'
+    expected_noise = torch.stack(
+        [torch.tensor(a.data) for a in acquisitions if a.isFlagSet(ismrmrd.ACQ_IS_NOISE_MEASUREMENT)]
+    ).conj()
+    for path in (filename, stream_path):
+        torch.testing.assert_close(KNoise.from_file(path).data[:, :, 0, 0], expected_noise)
     assert_kdata_equal(KData.from_file(stream_path, trajectory, header_overwrites=overwrites), expected)
 
 
-@pytest.mark.parametrize('index', [0, -1])
+@pytest.mark.parametrize('index', [0, 1, -1])
 def test_multiple_measurements(raw_data, index) -> None:
     """Both index directions select the right measurement without mixing headers."""
     _, header, acquisitions = raw_data
@@ -97,19 +103,52 @@ def test_multiple_measurements(raw_data, index) -> None:
     result = KData.from_file(stream, DummyTrajectory(), dataset_idx=index, file_format='ismrmrd-stream')
     torch.testing.assert_close(result.data, torch.full_like(result.data, complex(index % 3 + 1, -(index % 3 + 2))))
     assert not stream.closed
+    stream.seek(0)
+    noise = KNoise.from_file(stream, dataset_idx=index, file_format='ismrmrd-stream')
+    assert noise.data.shape[0] == KNoise.from_file(raw_data[0]).data.shape[0]
+    torch.testing.assert_close(noise.data, torch.full_like(noise.data, complex(index % 3 + 1, -(index % 3 + 2))))
+    assert not stream.closed
 
 
-def test_custom_filter(raw_data) -> None:
+@pytest.mark.parametrize('calculator', [KTrajectoryCartesian(), KTrajectoryIsmrmrd()])
+def test_save_calculated_trajectory(raw_data, tmp_path, calculator) -> None:
+    """Save coordinates and acquisition metadata without changing the source header."""
+    filename, _, _ = raw_data
+    assert detect_file_format(filename) == 'ismrmrd-hdf5'
+    original = KData.from_file(filename, calculator)
+    source = original.header.trajectory
+    path = tmp_path / 'saved'
+    original.save_as_mr2(path)
+    assert detect_file_format(path) == 'mr2'
+    restored = KData.from_file(path)
+    assert_kdata_equal(restored, original)
+    assert restored.header.trajectory is None
+    assert source is not None
+    original.header.save_as_mr2(path)
+    assert KHeader.from_file(path).trajectory is None
+    assert original.header.trajectory is source
+
+
+@pytest.mark.parametrize('index', [1, -1])
+def test_custom_filter(raw_data, index) -> None:
     """Stream construction forwards a custom acquisition predicate."""
     _, header, acquisitions = raw_data
     image = next(acq for acq in acquisitions if is_image_acquisition(acq))
-    criterion = lambda acq: is_image_acquisition(acq) and acq.idx.kspace_encode_step_1 == image.idx.kspace_encode_step_1  # noqa: E731
+    calls = 0
+
+    def criterion(acq):
+        nonlocal calls
+        calls += 1
+        return is_image_acquisition(acq) and acq.idx.kspace_encode_step_1 == image.idx.kspace_encode_step_1
+
     result = KData.from_file(
-        serialize_measurements([(header, acquisitions)]),
+        serialize_measurements([(header, acquisitions)] * 2),
         DummyTrajectory(),
         acquisition_filter_criterion=criterion,
+        dataset_idx=index,
         file_format='ismrmrd-stream',
     )
+    assert calls == len(acquisitions)
     torch.testing.assert_close(result.data.flatten(), torch.as_tensor(image.data).conj().flatten())
     assert result.header.acq_info.idx.k1.item() == image.idx.kspace_encode_step_1
 

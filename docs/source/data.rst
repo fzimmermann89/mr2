@@ -167,6 +167,8 @@ Storage and interchange
 MR2 stores dataclass fields in HDF5, including the trajectory and nested
 headers. Reload the file with the matching class's ``from_file`` method.
 The file contains tensor values without their computation graph.
+For calculated trajectories, MR2 stores the coordinates in ``KData.traj``
+and omits the calculator from ``header.trajectory``.
 
 For scanner raw data, use ``KData.from_file(path, trajectory_calculator)`` for
 ISMRMRD HDF5. For serialized ISMRMRD streams, pass
@@ -196,6 +198,8 @@ Cartesian scans:
     bruker = KData.from_file('experiment/3', KTrajectoryCartesian())
     same_scan = KData.from_file('experiment/3/fid', KTrajectoryCartesian())
 
+Use ``mr2.data.detect_file_format(path)`` to run the same detection before
+choosing a trajectory. Unrecognized regular files default to ISMRMRD streams.
 To bypass detection, pass ``file_format='twix'`` or ``file_format='bruker'``.
 
 Twix supports VB and VD files with ASCCONV parameters. The default is the
@@ -203,6 +207,8 @@ last measurement. Select the first with ``dataset_idx=0``. The default filter
 excludes noise and separate calibration scans. For a matching Pulseq sequence,
 pass ``KTrajectoryPulseq('scan.seq')`` from ``mr2.data.traj_calculators``.
 The sequence must describe the retained readouts in acquisition order.
+MR2 checks the ADC sample count. Equal counts cannot establish that the
+sequence matches a calibration subset or that the readouts are in order.
 The calculator supplies coordinates. The matrix sizes and trajectory type
 still come from the scanner protocol, which can describe a Cartesian grid
 even for a spiral Pulseq acquisition. If the sequence defines a different
@@ -237,13 +243,30 @@ A ParaVision scan directory must contain ``acqp``, ``method`` and either
 explicit phase steps. For a stored float64 ``traj`` file, omit the trajectory
 argument to normalize the coordinates to the encoding matrix. Normalization
 uses all spokes, so selecting a subset leaves their coordinates unchanged.
-Pass ``KTrajectoryIsmrmrd(normalize=False)`` to keep the stored units.
-For packed spiral trajectories, MR2 matches the imaging samples to the full
-measured trajectory in ``method``. A supplied calculator or ``KTrajectory``
-bypasses ``traj`` and must describe the full FIDs. Paired ZTE projections need
-an explicit acquisition trajectory. The low-level reader returns empty
-coordinates for these projections. Spectroscopy, EPI shots containing multiple readouts
-and additional object dimensions are unsupported.
+An explicit ``KTrajectoryEmbedded()`` keeps stored units for both Bruker and
+ISMRMRD. The original name ``KTrajectoryIsmrmrd`` remains an alias.
+
+For packed spirals, the ParaVision reader matches ``traj`` to the full ADC
+trajectory in ``method``. Replacing the coordinates preserves the resulting
+discard counts and center samples. Supply coordinates or a Pulseq sequence
+for the retained samples in acquisition order. MR2 crops the raw data once.
+Without a usable ``traj``, overrides apply to full FIDs. An invalid layout
+produces a warning.
+
+.. code-block:: python
+
+    from mr2.data import KData, KTrajectory, read_bruker
+
+    cropped = KTrajectory.from_file('imaging.mr2')
+    imaging = KData.from_file('experiment/3', cropped)
+
+    # Ignore the sidecar when the replacement covers every ADC sample.
+    full = KTrajectory.from_file('full_adc.mr2')
+    raw = KData.from_ismrmrd(*read_bruker('experiment/3', use_trajectory=False), full)
+
+Paired ZTE projections need an explicit acquisition trajectory. The low-level
+reader returns empty coordinates for these projections. Spectroscopy, EPI shots
+containing multiple readouts and additional object dimensions are unsupported.
 
 Both formats accept the same ``acquisition_filter_criterion`` as
 ``KData.from_ismrmrd``. The predicate sees each complete ISMRMRD acquisition
@@ -260,3 +283,36 @@ in file order. For example, to select only the first slice:
 
 For access before filtering or sorting, `mr2.data.read_twix` and
 `mr2.data.read_bruker` return an ISMRMRD header and an acquisition iterator.
+
+
+Twix calibration and noise
+--------------------------
+
+``read_twix`` checks scan headers for reference flags without loading channel
+samples. The calibration mode is ``separate`` for reference-only scans,
+``embedded`` for combined imaging and reference scans, and ``other`` for both.
+With no reference flags, ``parallelImaging`` is absent.
+
+.. code-block:: python
+
+    from mr2.data import KData, KNoise, read_twix
+    from mr2.data.acq_filters import is_coil_calibration_acquisition
+    from mr2.data.traj_calculators import KTrajectoryCartesian
+
+    header, _ = read_twix('meas.dat')
+    if header.encoding[0].parallelImaging is not None:
+        calibration = KData.from_file(
+            'meas.dat', KTrajectoryCartesian(),
+            acquisition_filter_criterion=is_coil_calibration_acquisition,
+        )
+
+    noise = KNoise.from_file('meas.dat')
+
+``KData.from_file`` uses each Twix readout's own centers and keeps the imaging
+grid. When passing the result of ``read_twix`` to ``KData.from_ismrmrd`` directly,
+set ``use_twix_centers=True`` to use the same centers. For Pulseq, supply
+coordinates specific to the selected scans.
+``KNoise.from_file`` also accepts MR2 noise files and ISMRMRD HDF5 or streams.
+Pass ``file_format='ismrmrd-stream'`` for a binary stream object. Each flagged
+readout occupies one leading batch entry. Siemens noise samples follow the
+same conjugation convention as ``KData``.
