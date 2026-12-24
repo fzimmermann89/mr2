@@ -1,5 +1,7 @@
 """2D radial trajectory class."""
 
+from dataclasses import dataclass
+
 import torch
 
 from mr2.data.KTrajectory import KTrajectory
@@ -7,19 +9,12 @@ from mr2.data.traj_calculators.KTrajectoryCalculator import KTrajectoryCalculato
 from mr2.utils.reshape import unsqueeze_tensors_left
 
 
+@dataclass
 class KTrajectoryRadial2D(KTrajectoryCalculator):
     """Radial 2D trajectory."""
 
-    def __init__(self, angle: float = torch.pi * 0.618034) -> None:
-        """Initialize KTrajectoryRadial2D.
-
-        Parameters
-        ----------
-        angle
-            angle in rad between two radial lines
-        """
-        super().__init__()
-        self.angle: float = angle
+    angle: float = torch.pi * 0.618034
+    """Angle in rad between two radial lines."""
 
     def __call__(
         self,

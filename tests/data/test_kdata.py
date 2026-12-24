@@ -16,7 +16,7 @@ from mr2.data import KData, KHeader, KNoise, KTrajectory, Rotation, SpatialDimen
 from mr2.data.acq_filters import has_n_coils, is_coil_calibration_acquisition, is_image_acquisition
 from mr2.data.Dataclass import InconsistentDeviceError
 from mr2.data.enums import TrajectoryType
-from mr2.data.traj_calculators import KTrajectoryCartesian, KTrajectoryIsmrmrd
+from mr2.data.traj_calculators import KTrajectoryCartesian, KTrajectoryIsmrmrd, KTrajectoryPulseq, KTrajectoryRpe
 from mr2.data.traj_calculators.KTrajectoryCalculator import DummyTrajectory
 from mr2.operators import FastFourierOp, LinearOperator
 from mr2.utils import RandomGenerator
@@ -796,3 +796,29 @@ def test_KData_repr(consistently_shaped_kdata: KData) -> None:
 \s{5}patient_name: unknown""",
         actual_repr,
     )
+
+
+def test_KData_save_after_reading(ismrmrd_cart, tmp_path) -> None:
+    """Data read from an ISMRMRD file can be saved, but existing files are not overwritten."""
+    kdata = KData.from_file(ismrmrd_cart.filename, KTrajectoryCartesian())
+    kdata.save_as_mr2(tmp_path / 'kdata.mr2')
+    loaded = KData.from_file(tmp_path / 'kdata.mr2')
+    torch.testing.assert_close(loaded.data, kdata.data)
+    assert loaded.header.trajectory == KTrajectoryCartesian()
+
+    size = ismrmrd_cart.filename.stat().st_size
+    with pytest.raises(FileExistsError):
+        kdata.to_file(ismrmrd_cart.filename)
+    assert ismrmrd_cart.filename.stat().st_size == size
+
+
+@pytest.mark.parametrize(
+    'trajectory',
+    [KTrajectoryRpe(angle=1.0), KTrajectoryPulseq('trajectory.seq', repeat_detection_tolerance=None)],
+    ids=['rpe', 'pulseq'],
+)
+def test_KData_save_trajectory_calculator(consistently_shaped_kdata: KData, tmp_path, trajectory) -> None:
+    """All settings of a trajectory calculator are restored."""
+    consistently_shaped_kdata.header.trajectory = trajectory
+    consistently_shaped_kdata.save_as_mr2(tmp_path / 'kdata.mr2')
+    assert KData.from_file(tmp_path / 'kdata.mr2').header.trajectory == trajectory

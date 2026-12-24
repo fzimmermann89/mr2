@@ -769,7 +769,8 @@ class Dataclass:
 
             match value:
                 case None:
-                    continue
+                    ds = group.create_dataset(field_name, data=h5py.Empty('f'))
+                    ds.attrs[_MR2_ATTR_PY_TYPE] = 'None'
 
                 case _ if hasattr(value, '_mr2_save_to_group'):
                     subgroup = group.create_group(field_name)
@@ -811,8 +812,6 @@ class Dataclass:
 
     @classmethod
     def _mr2_load_from_group(cls, group: h5py.Group) -> Any:  # noqa: ANN401
-        from mr2.data.Rotation import Rotation
-
         init_args: dict[str, Any] = {}
 
         module_name = group.attrs.get(_MR2_ATTR_PY_MODULE, None)
@@ -828,7 +827,7 @@ class Dataclass:
             target_cls = getattr(module, class_name)
         except (ImportError, AttributeError) as e:
             raise ImportError(f"Could not import class '{class_name}' from module '{module_name}'. Error: {e}") from e
-        if not isinstance(target_cls, type) or not issubclass(target_cls, (Dataclass, Rotation)):
+        if not isinstance(target_cls, type) or not hasattr(target_cls, '_mr2_save_to_group'):
             raise ValueError(f"Unsupported MR2 class '{class_name}'")
 
         for field_name, h5_item in group.items():
@@ -847,6 +846,8 @@ class Dataclass:
 
                 # Reconstruct Python object based on stored type string
                 match py_type_str:
+                    case 'None':
+                        init_args[field_name] = None
                     case 'torch.Tensor':
                         init_args[field_name] = torch.from_numpy(data)
                     case 'list':
