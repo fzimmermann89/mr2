@@ -24,7 +24,7 @@ def reduce_repeat(tensor: torch.Tensor, tol: float = 1e-6, dim: Sequence[int] | 
     if tensor.numel() == 0:
         return tensor
 
-    values = tensor
+    values = tensor.detach()  # the comparison does not need gradients
     if values.is_conj():
         values = values.conj()  # conjugation does not change the result
     if values.is_complex():
