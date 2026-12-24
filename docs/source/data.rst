@@ -243,13 +243,30 @@ A ParaVision scan directory must contain ``acqp``, ``method`` and either
 explicit phase steps. For a stored float64 ``traj`` file, omit the trajectory
 argument to normalize the coordinates to the encoding matrix. Normalization
 uses all spokes, so selecting a subset leaves their coordinates unchanged.
-Pass ``KTrajectoryIsmrmrd(normalize=False)`` to keep the stored units.
-For packed spiral trajectories, MR2 matches the imaging samples to the full
-measured trajectory in ``method``. A supplied calculator or ``KTrajectory``
-bypasses ``traj`` and must describe the full FIDs. Paired ZTE projections need
-an explicit acquisition trajectory. The low-level reader returns empty
-coordinates for these projections. Spectroscopy, EPI shots containing multiple readouts
-and additional object dimensions are unsupported.
+An explicit ``KTrajectoryEmbedded()`` keeps stored units for both Bruker and
+ISMRMRD. The original name ``KTrajectoryIsmrmrd`` remains an alias.
+
+For packed spirals, the ParaVision reader matches ``traj`` to the full ADC
+trajectory in ``method``. Replacing the coordinates preserves the resulting
+discard counts and center samples. Supply coordinates or a Pulseq sequence
+for the retained samples in acquisition order. MR2 crops the raw data once.
+Without a usable ``traj``, overrides apply to full FIDs. An invalid layout
+produces a warning.
+
+.. code-block:: python
+
+    from mr2.data import KData, KTrajectory, read_bruker
+
+    cropped = KTrajectory.from_file('imaging.mr2')
+    imaging = KData.from_file('experiment/3', cropped)
+
+    # Ignore the sidecar when the replacement covers every ADC sample.
+    full = KTrajectory.from_file('full_adc.mr2')
+    raw = KData.from_ismrmrd(*read_bruker('experiment/3', use_trajectory=False), full)
+
+Paired ZTE projections need an explicit acquisition trajectory. The low-level
+reader returns empty coordinates for these projections. Spectroscopy, EPI shots
+containing multiple readouts and additional object dimensions are unsupported.
 
 Both formats accept the same ``acquisition_filter_criterion`` as
 ``KData.from_ismrmrd``. The predicate sees each complete ISMRMRD acquisition

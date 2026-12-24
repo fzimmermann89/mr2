@@ -1,6 +1,7 @@
 """Bruker ParaVision raw data with one readout per FID block."""
 
 import re
+import warnings
 from collections.abc import Iterator, Sequence
 from itertools import product
 from pathlib import Path
@@ -13,6 +14,8 @@ from ismrmrd import xsd
 from mr2.data.ismrmrd_header import make_header
 
 __all__ = ['read_bruker']
+
+TrajectorySource = Literal['optional', 'stored', 'override', 'external']
 
 
 def raw_path(path: Path) -> Path:
@@ -158,7 +161,7 @@ def bruker_encoding(params: dict[str, str], has_trajectory: bool) -> tuple[xsd.i
 def decode_scan(
     path: Path,
     *,
-    source: Literal['optional', 'stored', 'external'] = 'optional',
+    source: TrajectorySource = 'optional',
     normalize: bool = False,
     encoding_matrix: tuple[int, int, int] | None = None,
 ) -> tuple[xsd.ismrmrdHeader, Iterator[ismrmrd.Acquisition]]:
@@ -169,7 +172,8 @@ def decode_scan(
     path
         Scan directory or raw file.
     source
-        Load coordinates if available, require stored coordinates, or use an external trajectory.
+        Read optional or required stored coordinates, retain their metadata when
+        overriding coordinates, or bypass the sidecar for full external readouts.
     normalize
         Scale the full stored trajectory before acquisition filtering.
     encoding_matrix
@@ -203,10 +207,15 @@ def spiral_window(params: dict[str, str], trajectory: np.ndarray) -> tuple[np.nd
     measured *= np.fromstring(params['PVM_Fov'], sep=' ') / np.fromstring(params['PVM_Matrix'], sep=' ')
     # The spiral pre/post sizes include gradient timing and do not locate the ADC window.
     starts = np.flatnonzero(np.isclose(measured[0, : samples - size + 1], imaging[0, 0], atol=1e-6).all(axis=-1))
+    offset = None
     for start in starts:
         if np.allclose(measured[:, start : start + size], imaging, atol=1e-6):
-            return imaging, int(start)
-    raise ValueError('Bruker spiral coordinates do not match the measured ADC trajectory.')
+            if offset is not None:
+                raise ValueError('Ambiguous Bruker spiral ADC window.')
+            offset = int(start)
+    if offset is None:
+        raise ValueError('Bruker spiral coordinates do not match the measured ADC trajectory.')
+    return imaging, offset
 
 
 def read_trajectory(path: Path, params: dict[str, str], lines: int, samples: int) -> tuple[np.ndarray | None, int]:
@@ -220,7 +229,7 @@ def read_trajectory(path: Path, params: dict[str, str], lines: int, samples: int
         coords.size != expected or not coords[-samples * dimensions :].any()
     ):
         return None, 0
-    if coords.size != expected:
+    if coords.size != expected or not np.isfinite(coords).all():
         raise ValueError('Unsupported Bruker trajectory layout.')
     trajectory = coords.reshape(lines, samples, dimensions)
     if int(params.get('PVM_SpiralSize', samples)) != samples:
@@ -231,7 +240,7 @@ def read_trajectory(path: Path, params: dict[str, str], lines: int, samples: int
 def decode_fid(
     path: Path,
     params: dict[str, str],
-    source: Literal['optional', 'stored', 'external'],
+    source: TrajectorySource,
     normalize: bool,
     encoding_matrix: tuple[int, int, int] | None,
 ) -> tuple[xsd.ismrmrdHeader, Iterator[ismrmrd.Acquisition]]:
@@ -240,7 +249,10 @@ def decode_fid(
     use_stored = source != 'external' and traj_path.is_file()
     if source == 'stored' and not use_stored:
         raise ValueError('No Bruker traj file found. Pass a trajectory such as KTrajectoryCartesian().')
-    spokes = use_stored or (source == 'external' and 'PVM_EncSteps1' not in params)
+    external_spokes = source in ('override', 'external') and (
+        'PVM_EncSteps1' not in params or 'PVM_SpiralSize' in params
+    )
+    spokes = use_stored or external_spokes
     header, size, encoded = bruker_encoding(params, spokes)
     words, lines, partitions = size
     coils = int(params['PVM_EncNReceivers'])
@@ -259,6 +271,16 @@ def decode_fid(
     samples = words // 2
     if max(samples, coils, lines, partitions, repetitions, slices, echoes, *encoded) > 65535:
         raise ValueError('Bruker dimensions exceed the ISMRMRD unsigned 16-bit range.')
+    trajectory, discard_pre = None, 0
+    if use_stored:
+        try:
+            trajectory, discard_pre = read_trajectory(traj_path, params, lines, samples)
+        except (ValueError, KeyError) as exc:
+            if source != 'override':
+                raise
+            warnings.warn(f'Ignoring invalid Bruker traj and using full FIDs: {exc}', stacklevel=3)
+            spokes = external_spokes
+            header, _, _ = bruker_encoding(params, spokes)
     raw = map_fid(path, params, lines * partitions * objects * repetitions, coils, words)
     if spokes:
         if partitions != 1:
@@ -271,7 +293,6 @@ def decode_fid(
         k1 = encoding_steps(params, 1, lines, encoded[1])
         k2 = encoding_steps(params, 2, partitions, encoded[2])
 
-    trajectory, discard_pre = read_trajectory(traj_path, params, lines, samples) if use_stored else (None, 0)
     if trajectory is None:
         if source == 'stored':
             raise ValueError('Paired Bruker ZTE projections require an explicit acquisition trajectory.')
@@ -285,6 +306,9 @@ def decode_fid(
             size_xyz = np.asarray(encoding_matrix or encoded)[: trajectory.shape[-1]]
             span = 2 * np.abs(trajectory).max(axis=(0, 1))
             trajectory *= np.divide(size_xyz, span, out=np.zeros_like(span), where=(size_xyz >= 2) & (span >= 1e-6))
+
+    if source == 'override':
+        trajectory = None
 
     def per_object(values: np.ndarray) -> np.ndarray:
         """Expand a common value or one value per slice into slice and echo order."""
@@ -315,9 +339,9 @@ def decode_fid(
             acq.resize(samples, coils, 0 if trajectory is None else trajectory.shape[-1])
             acq.data.real[:] = raw[counter, ..., 0]
             acq.data.imag[:] = raw[counter, ..., 1]
+            acq.discard_pre = discard_pre
+            acq.discard_post = discard_post
             if trajectory is not None:
-                acq.discard_pre = discard_pre
-                acq.discard_post = discard_post
                 acq.traj[discard_pre : samples - discard_post] = trajectory[line]
             acq.center_sample = int(centers[line])
             acq.sample_time_us = dwell
@@ -335,7 +359,9 @@ def decode_fid(
     return header, acquisitions()
 
 
-def read_bruker(path: str | Path) -> tuple[xsd.ismrmrdHeader, Iterator[ismrmrd.Acquisition]]:
+def read_bruker(
+    path: str | Path, *, use_trajectory: bool = True
+) -> tuple[xsd.ismrmrdHeader, Iterator[ismrmrd.Acquisition]]:
     """Read a ParaVision scan in acquisition order, retaining any stored trajectory.
 
     Parameters
@@ -343,6 +369,9 @@ def read_bruker(path: str | Path) -> tuple[xsd.ismrmrdHeader, Iterator[ismrmrd.A
     path
         Scan directory containing ``acqp``, ``method`` and either ``fid`` or ``rawdata.job0``,
         or the path to the raw file itself.
+    use_trajectory
+        Set to False to ignore the traj file and retain every ADC sample. This
+        also bypasses trajectory-derived centers and discard counts.
 
     Returns
     -------
@@ -356,4 +385,4 @@ def read_bruker(path: str | Path) -> tuple[xsd.ismrmrdHeader, Iterator[ismrmrd.A
         If the scan layout is unsupported or the file size disagrees with the scan parameters.
         Each block must hold one readout with explicit phase steps or a stored trajectory.
     """
-    return decode_scan(Path(path))
+    return decode_scan(Path(path), source='optional' if use_trajectory else 'external')
