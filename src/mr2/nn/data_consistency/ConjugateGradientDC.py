@@ -78,8 +78,8 @@ class ConjugateGradientDC(Module):
         fourier_op
             Fourier operator matching the k-space data. If None and data is provided as a `~mr2.data.KData` object,
             the Fourier operator is automatically created from the data.
-            Gradients are calculated for `image`, `data`, `csm` and the regularization weight, but not for parameters of
-            the Fourier operator.
+            Gradients are calculated for `image`, `data`, `csm` and the regularization weight. Tensors inside the
+            Fourier operator should not require gradients, as their gradients would be incomplete.
         csm
             Coil sensitivity maps. If provided, the result is coil-combined.
 
@@ -123,6 +123,7 @@ class ConjugateGradientDC(Module):
         if csm is not None:
             (zero_filled,) = SensitivityOp(csm).adjoint(zero_filled)
 
+        initial_value, _ = torch.broadcast_tensors(image.detach(), zero_filled)
         cg_op = ConjugateGradientOp(
             operator_factory=operator_factory,
             rhs_factory=rhs_factory,
@@ -134,6 +135,6 @@ class ConjugateGradientDC(Module):
             self.log_weight.exp(),
             zero_filled,
             image,
-            initial_value=(image.detach(),),
+            initial_value=(initial_value.to(torch.result_type(image, zero_filled)),),
         )
         return result
