@@ -167,6 +167,8 @@ class Parameters(Dataclass):
             ndim = max(ndim, self.chemical_shift.ndim)
         if self.static_off_resonance is not None:
             ndim = max(ndim, self.static_off_resonance.ndim + 1)
+        if self.mt_saturation is not None:
+            ndim = max(ndim, self.mt_saturation.t2.ndim + 1)
         return ndim
 
     @property
@@ -211,8 +213,6 @@ def system_recovery_vector(parameters: Parameters) -> torch.Tensor:
         batch_shape = torch.broadcast_shapes(batch_shape, parameters.chemical_shift.shape[:-1])
     if parameters.static_off_resonance is not None:
         batch_shape = torch.broadcast_shapes(batch_shape, parameters.static_off_resonance.shape)
-    if parameters.relative_b1 is not None:
-        batch_shape = torch.broadcast_shapes(batch_shape, parameters.relative_b1.shape)
     c = torch.zeros(*batch_shape, 3 * parameters.n_pools, device=m0.device, dtype=m0.dtype)
     c[..., 2 * parameters.n_pools :] = (1.0 / t1) * m0
     return c
@@ -839,10 +839,11 @@ class SliceSelectiveRFBlock(BMCBlock):
 
         # Each isochromat has its own pulse and is treated as an additional batch dimension.
         parameters = parameters._unsqueeze_isochromats(n_iso)
+        batch_ndim = max(parameters.ndim - 1, state.ndim - 2)
 
         def unsqueeze_isochromats(x: torch.Tensor) -> torch.Tensor:
             # (time, ...) -> (time, ..., isochromats)
-            return unsqueeze_right(x, parameters.ndim - 1 - x.ndim).unsqueeze(-1) if x.ndim else x
+            return unsqueeze_right(x, batch_ndim - x.ndim).unsqueeze(-1) if x.ndim else x
 
         profile = self.slice_profile(self.positions.z.to(state))
         effective_block = PiecewiseRFBlock(
