@@ -6,6 +6,7 @@ from einops import repeat
 
 from mr2.algorithms.varimax import varimax
 from mr2.operators.LinearOperator import LinearOperator
+from mr2.utils.eigh import eigh
 from mr2.utils.typing import HasTensorData
 
 
@@ -48,7 +49,7 @@ class PCACompressionOp(LinearOperator):
             data = data - data.mean(-2, keepdim=True)
         # different compression matrices along the *other dimensions
         correlation = einops.einsum(data.conj(), data, '... joint comp1, ... joint comp2 -> ... comp1 comp2')
-        _eigenvalues, v = torch.linalg.eigh(correlation)  # faster then svd if we only care about V
+        _eigenvalues, v = eigh(correlation)  # faster then svd if we only care about V
         # Forward applies V^T to column samples, equivalent to data @ V for voxel rows.
         # Add joint_dim along which the compression is the same.
         v = repeat(v, '... comp1 comp2 -> ... joint_dim  comp2 comp1', joint_dim=1)
@@ -84,7 +85,7 @@ class PCACompressionOp(LinearOperator):
         """
         try:
             self._check_batch_shape(data)
-            result = (self._compression_matrix @ data.unsqueeze(-1)).squeeze(-1)
+            result = data @ self._compression_matrix.squeeze(-3).mT
         except RuntimeError as e:
             raise RuntimeError(
                 'Shape or device mismatch in Compression: '
@@ -112,7 +113,7 @@ class PCACompressionOp(LinearOperator):
         """
         try:
             self._check_batch_shape(data)
-            result = (self._compression_matrix.mH @ data.unsqueeze(-1)).squeeze(-1)
+            result = data @ self._compression_matrix.squeeze(-3).conj()
         except RuntimeError as e:
             raise RuntimeError(
                 'Shape or device mismatch in adjoint Compression: '

@@ -1,11 +1,29 @@
 """Nuclear norm."""
 
+from collections.abc import Callable
 from math import prod
 
 import torch
 
 from mr2.operators.Functional import ElementaryProximableFunctional, throw_if_negative_or_complex
+from mr2.utils.eigh import eigh
 from mr2.utils.reshape import normalize_indices
+
+
+def scale_singular_values(x: torch.Tensor, scale: Callable[[torch.Tensor], torch.Tensor]) -> torch.Tensor:
+    r"""Multiply the singular values :math:`s` of the matrices :math:`X=USV^H` by `scale(s)`.
+
+    As :math:`U S = X V`, the result is :math:`X V \mathrm{scale}(S) V^H`. The eigendecomposition
+    :math:`X^H X = V S^2 V^H` of the small gram matrix is much faster than an SVD of many matrices on the GPU.
+    It is calculated in double precision, as squaring loses the small singular values.
+    """
+    if x.shape[-2] < x.shape[-1]:
+        return scale_singular_values(x.mH, scale).mH
+    dtype = x.dtype
+    x = x.to(torch.promote_types(dtype, torch.float64))
+    s_squared, v = eigh(x.mH @ x)
+    s = s_squared.clamp_min(torch.finfo(s_squared.dtype).tiny).sqrt()
+    return (x @ ((v * scale(s).unsqueeze(-2)) @ v.mH)).to(dtype)
 
 
 class NuclearNorm(ElementaryProximableFunctional):
@@ -90,8 +108,8 @@ class NuclearNorm(ElementaryProximableFunctional):
         sigma = sigma.to(device=x.device) if isinstance(sigma, torch.Tensor) else x.real.new_tensor(sigma)
         threshold = weight * torch.broadcast_to(sigma, weight.shape)
         diff = x - target
-        u, s, vh = torch.linalg.svd(diff.to(torch.result_type(diff, threshold)), full_matrices=False)
-        result = (u * torch.relu(s - threshold[..., 0]).unsqueeze(-2)) @ vh + target
+        diff = diff.to(torch.result_type(diff, threshold))
+        result = scale_singular_values(diff, lambda s: torch.relu(1 - threshold[..., 0] / s)) + target
         return (torch.where(threshold == 0, x, result),)
 
     def prox_convex_conj(self, x: torch.Tensor, sigma: torch.Tensor | float = 1.0) -> tuple[torch.Tensor]:
@@ -118,6 +136,6 @@ class NuclearNorm(ElementaryProximableFunctional):
         sigma = sigma.to(device=x.device) if isinstance(sigma, torch.Tensor) else x.real.new_tensor(sigma)
         step = torch.broadcast_to(sigma, radius.shape)
         diff = x - step * target
-        u, s, vh = torch.linalg.svd(diff.to(torch.result_type(diff, radius)), full_matrices=False)
-        projected = (u * torch.clamp_max(s, radius[..., 0]).unsqueeze(-2)) @ vh
+        diff = diff.to(torch.result_type(diff, radius))
+        projected = scale_singular_values(diff, lambda s: torch.clamp_max(radius[..., 0] / s, 1))
         return (torch.where(step == 0, x, projected),)

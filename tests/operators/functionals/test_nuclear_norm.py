@@ -3,6 +3,7 @@
 import pytest
 import torch
 from mr2.operators.functionals import NuclearNorm
+from mr2.utils import RandomGenerator
 
 
 @pytest.mark.parametrize('dtype', [torch.float64, torch.complex128])
@@ -97,3 +98,18 @@ def test_step_precision(method: str):
         else torch.diag(torch.minimum(x.diag() - sigma * target.diag(), weight))
     )
     torch.testing.assert_close(getattr(f, method)(x, sigma)[0], expected, atol=1e-15, rtol=1e-15)
+
+
+@pytest.mark.parametrize('device', ['cpu', pytest.param('cuda', marks=pytest.mark.cuda)])
+@pytest.mark.parametrize('shape', [(20, 50, 40), (20, 40, 50), (20, 50, 4)])
+def test_prox_matches_svd(device: str, shape: tuple[int, ...]) -> None:
+    """The proximal mapping of many matrices, including rank-deficient ones, thresholds the singular values."""
+    rng = RandomGenerator(0)
+    x = rng.complex64_tensor(shape)
+    x[0], x[1, :, 1:] = 0, 0
+    u, s, vh = torch.linalg.svd(x, full_matrices=False)
+    expected = (u * torch.relu(s - 2).unsqueeze(-2)) @ vh
+    (actual,) = NuclearNorm().prox(x.to(device), 2.0)
+    (conjugate,) = NuclearNorm(weight=2.0).prox_convex_conj(x.to(device))
+    torch.testing.assert_close(actual.cpu(), expected, atol=1e-4, rtol=1e-4)
+    torch.testing.assert_close(conjugate.cpu(), x - expected, atol=1e-4, rtol=1e-4)

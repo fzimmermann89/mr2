@@ -4,9 +4,9 @@ from collections.abc import Sequence
 from typing import Literal
 
 import torch
+from torchnd import pad_nd
 
 from mr2.operators.LinearOperator import LinearOperator
-from mr2.utils.filters import filter_separable
 from mr2.utils.typing import HasTensorData
 
 
@@ -34,39 +34,6 @@ class FiniteDifferenceOp(LinearOperator):
     (``'zeros'`` or ``'circular'``).
     """
 
-    @staticmethod
-    def finite_difference_kernel(mode: Literal['central', 'forward', 'backward', 'second_difference']) -> torch.Tensor:
-        """Return the 1D finite-difference kernel for a given mode.
-
-        Parameters
-        ----------
-        mode
-            Difference scheme: `'forward'`, `'backward'`, `'central'`, or
-            `'second_difference'`.
-
-        Returns
-        -------
-            1D kernel tensor of length 3.
-
-        Raises
-        ------
-        `ValueError`
-            If `mode` is not one of `'central'`, `'forward'`, `'backward'`, or
-            `'second_difference'`.
-        """
-        match mode:
-            case 'forward':
-                kernel = torch.tensor((0, -1, 1))
-            case 'backward':
-                kernel = torch.tensor((-1, 1, 0))
-            case 'central':
-                kernel = torch.tensor((-1, 0, 1)) / 2
-            case 'second_difference':
-                kernel = torch.tensor((1, -2, 1))
-            case _:
-                raise ValueError(f'mode should be one of (central, forward, backward, second_difference), not {mode}')
-        return kernel
-
     def __init__(
         self,
         dim: Sequence[int],
@@ -81,17 +48,38 @@ class FiniteDifferenceOp(LinearOperator):
             Axes along which finite differences are computed.
             The order defines the order of directional channels in the output.
         mode
-            Finite-difference scheme used to construct the 1D kernel. The
+            Finite-difference scheme. The
             ``'second_difference'`` mode computes one second-order directional
             difference per axis and does not sum across axes.
         pad_mode
             Boundary handling used during filtering.
             `'zeros'` maps to constant-zero padding, `'circular'` to periodic padding.
+
+        Raises
+        ------
+        `ValueError`
+            If `mode` is not one of `'central'`, `'forward'`, `'backward'`, or `'second_difference'`.
         """
         super().__init__()
         self.dim = dim
         self.pad_mode: Literal['constant', 'circular'] = 'constant' if pad_mode == 'zeros' else pad_mode
-        self.kernel = self.finite_difference_kernel(mode)
+        if mode not in ('central', 'forward', 'backward', 'second_difference'):
+            raise ValueError(f'mode should be one of (central, forward, backward, second_difference), not {mode}')
+        self.mode = mode
+
+    def _difference(self, x: torch.Tensor, dim: int, mode: str) -> torch.Tensor:
+        """Calculate the finite difference along a single dimension."""
+        n = x.shape[dim]
+        match mode:
+            case 'forward':
+                return torch.diff(pad_nd(x, (0, 1), dims=(dim,), mode=self.pad_mode), dim=dim)
+            case 'backward':
+                return torch.diff(pad_nd(x, (1, 0), dims=(dim,), mode=self.pad_mode), dim=dim)
+            case 'second_difference':
+                return torch.diff(pad_nd(x, (1, 1), dims=(dim,), mode=self.pad_mode), n=2, dim=dim)
+            case _:  # central
+                x = pad_nd(x, (1, 1), dims=(dim,), mode=self.pad_mode)
+                return (x.narrow(dim, 2, n) - x.narrow(dim, 0, n)) / 2
 
     def __call__(self, x: torch.Tensor | HasTensorData) -> tuple[torch.Tensor,]:
         """Apply directional finite differences.
@@ -118,21 +106,13 @@ class FiniteDifferenceOp(LinearOperator):
             Prefer calling the instance of the FiniteDifferenceOp operator as ``operator(x)`` over
             directly calling this method. See this PyTorch `discussion <https://discuss.pytorch.org/t/is-model-forward-x-the-same-as-model-call-x/33460/3>`_.
         """
-        return (
-            torch.stack(
-                [
-                    filter_separable(x, (self.kernel,), dim=(dim,), pad_mode=self.pad_mode, pad_value=0.0)
-                    for dim in self.dim
-                ]
-            ),
-        )
+        return (torch.stack([self._difference(x, dim, self.mode) for dim in self.dim]),)
 
     def adjoint(self, y: torch.Tensor) -> tuple[torch.Tensor,]:
         """Apply the adjoint of the finite-difference operator.
 
         Expects stacked directional components (as returned by `forward`), applies
-        the per-direction adjoint filter (kernel flipped in 1D), and sums across
-        directions.
+        the per-direction adjoint, and sums across directions.
 
         Parameters
         ----------
@@ -151,20 +131,8 @@ class FiniteDifferenceOp(LinearOperator):
         """
         if y.shape[0] != len(self.dim):
             raise ValueError('First dimension of input tensor has to match the number of finite difference directions.')
-        return (
-            torch.sum(
-                torch.stack(
-                    [
-                        filter_separable(
-                            yi,
-                            (torch.flip(self.kernel, dims=(-1,)),),
-                            dim=(dim,),
-                            pad_mode=self.pad_mode,
-                            pad_value=0.0,
-                        )
-                        for dim, yi in zip(self.dim, y, strict=False)
-                    ]
-                ),
-                dim=0,
-            ),
-        )
+        # Forward and backward differences are the negative adjoint of each other. The central difference is
+        # antisymmetric and the second difference is symmetric.
+        mode = {'forward': 'backward', 'backward': 'forward'}.get(self.mode, self.mode)
+        result = torch.stack([self._difference(yi, dim, mode) for dim, yi in zip(self.dim, y, strict=True)]).sum(0)
+        return (result if self.mode == 'second_difference' else -result,)
