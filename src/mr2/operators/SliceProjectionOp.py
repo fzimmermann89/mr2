@@ -520,7 +520,7 @@ class SliceProjectionOp(LinearOperator):
         )
 
         # We need this at the edge of the volume to approximate zero padding
-        fraction_in_view = (mask * (weight > 0)).sum(-1) / (weight > 0).sum(-1)
+        fraction_in_view = (mask * weight).sum(-1) / weight.sum(-1).clamp_min(1e-12)
 
         source_index = ravel_multi_index(source[mask].unbind(-1), (input_shape.z, input_shape.y, input_shape.x))
 

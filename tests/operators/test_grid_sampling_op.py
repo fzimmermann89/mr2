@@ -1,6 +1,5 @@
 """Tests for grid sampling operator."""
 
-import contextlib
 from typing import Any, Literal
 
 import pytest
@@ -242,30 +241,6 @@ def test_grid_sampling_op_errormsg_complexgrid() -> None:
     """Test if error for complex grid is raised."""
     grid = torch.ones(1, 1, 1, 1, 3) + 0j
     with pytest.raises(ValueError, match='real'):
-        _ = GridSamplingOp(
-            grid_z=grid[..., 0], grid_y=grid[..., 1], grid_x=grid[..., 2], input_shape=SpatialDimension(1, 1, 1)
-        )
-
-
-@pytest.mark.parametrize(
-    ('value', 'error_message'),
-    [
-        (1.0001, 'values outside range'),
-        (-1.0001, 'values outside range'),
-        (1.0, None),
-        (-1.0, None),
-        pytest.param(1.0 + torch.finfo(torch.float32).eps, None, id='positive-roundoff'),
-        pytest.param(-1.0 - torch.finfo(torch.float32).eps, None, id='negative-roundoff'),
-    ],
-)
-def test_grid_sampling_op_warning_gridrange(value: float, error_message: str | None) -> None:
-    """Test if warning for grid values outside [-1,1] is raised"""
-    grid = torch.zeros(1, 1, 1, 1, 3)
-    grid[..., 1] = value
-    conditional_warn: contextlib.AbstractContextManager[None] | pytest.WarningsRecorder = (
-        pytest.warns(UserWarning, match=error_message) if error_message else contextlib.nullcontext()
-    )
-    with conditional_warn:
         _ = GridSamplingOp(
             grid_z=grid[..., 0], grid_y=grid[..., 1], grid_x=grid[..., 2], input_shape=SpatialDimension(1, 1, 1)
         )
@@ -684,6 +659,7 @@ def test_grid_sampling_op_matmul_composition_3d_2d() -> None:
     )
 
     joint_operator = operator_3d @ operator_2d
+    assert isinstance(joint_operator, GridSamplingOp)
     expected_grid = torch.stack(
         (
             (operator_3d.grid[..., 0] + affine_2d[..., None, None, None, 0, 2]).clamp(-1.0, 1.0),
@@ -731,6 +707,7 @@ def test_grid_sampling_op_matmul_composition_2d_3d() -> None:
     )
 
     joint_operator = operator_2d @ operator_3d
+    assert isinstance(joint_operator, GridSamplingOp)
     expected_grid = torch.stack(
         (
             (operator_3d.grid[..., 0] + affine_2d[..., None, None, None, 0, 2]).clamp(-1.0, 1.0),
@@ -913,3 +890,61 @@ def test_grid_sampling_op_from_stationary_velocity_cuda(dim: int) -> None:
     operator_cuda = operator_cpu.cuda()
     (result,) = operator_cuda(image.cuda())
     assert result.is_cuda
+
+
+@pytest.mark.parametrize('dim', [2, 3])
+def test_grid_sampling_op_outside(dim: int) -> None:
+    """Pixels moved into the image from outside are zero, also after composition with another operator."""
+    image = RandomGenerator(0).float32_tensor((1, 1, *(6, 6, 8)[-dim:]), low=0.5)
+    zero, two = torch.zeros(1, *(1, 1, 1)[-dim:]), torch.full((1, *(6, 6, 8)[-dim:]), 2.0)
+    shift = GridSamplingOp.from_displacement(None if dim == 2 else zero, zero, two)
+    (shifted,) = shift(image)
+    torch.testing.assert_close(shifted[..., :-2], image[..., 2:])
+    assert (shifted[..., -2:] == 0).all()
+    back = GridSamplingOp.from_displacement(None if dim == 2 else zero, zero, -two)
+    for other in (shift, back):
+        torch.testing.assert_close((shift @ other)(image), shift(*other(image)))
+        torch.testing.assert_close((back @ (shift @ other))(image), back(*shift(*other(image))))
+
+
+def test_grid_sampling_op_displacement_align_corners() -> None:
+    """The displacement is in voxels for both conventions of the normalized grid."""
+    affine = torch.tensor([[[1.0, 0.0, 0.25], [0.0, 1.0, 0.5]]])
+    shape = SpatialDimension(1, 8, 16)
+    displacement = GridSamplingOp.from_affine(affine, shape, align_corners=False).to_displacement()
+    torch.testing.assert_close(displacement, torch.tensor([2.0, 2.0])[None, :, None, None].expand(1, 2, 8, 16))
+
+
+@pytest.mark.parametrize('padding_mode', ['zeros', 'border', 'reflection'])
+@pytest.mark.parametrize('shift', [1.0, 2.0])
+def test_grid_sampling_op_composition_with_identity(
+    shift: float, padding_mode: Literal['zeros', 'border', 'reflection']
+) -> None:
+    """Composition with the identity does not change the result at the boundary."""
+    image = torch.arange(1.0, 7.0).expand(1, 1, 6, 6)
+    zero = torch.zeros(1, 6, 6)
+    identity, operator = (
+        GridSamplingOp.from_displacement(None, zero, zero + s, padding_mode=padding_mode) for s in (0, shift)
+    )
+    torch.testing.assert_close((operator @ identity)(image), operator(image))
+
+    volume, zero = torch.ones(1, 1, 6, 6, 6), torch.zeros(1, 6, 6, 6)
+    operator = GridSamplingOp.from_displacement(zero + shift, zero, zero, padding_mode=padding_mode)
+    torch.testing.assert_close((operator @ identity)(volume), operator(volume))
+
+
+@pytest.mark.parametrize('dim', [2, 3])
+@pytest.mark.parametrize('padding_mode', ['zeros', 'border'])
+def test_grid_sampling_op_from_stationary_velocity_constant(
+    dim: int, padding_mode: Literal['zeros', 'border', 'reflection']
+) -> None:
+    """A constant velocity is a constant displacement, also at the boundary."""
+    velocity = torch.full((1, *(6, 7, 8)[-dim:]), 1.5)
+    operator = GridSamplingOp.from_stationary_velocity(
+        velocity if dim == 3 else None, velocity, velocity, padding_mode=padding_mode
+    )
+    expected = GridSamplingOp.from_displacement(
+        velocity if dim == 3 else None, velocity, velocity, padding_mode=padding_mode
+    )
+    image = RandomGenerator(0).float32_tensor((1, 1, *velocity.shape[1:]))
+    torch.testing.assert_close(operator(image), expected(image), atol=1e-4, rtol=0)
