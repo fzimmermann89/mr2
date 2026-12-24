@@ -68,6 +68,10 @@ class GDFN(Module):
         -------
             Output tensor
         """
+        return super().__call__(x)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Apply the gated depthwise feed-forward network."""
         x = self.project_in(x)
         x1, x2 = self.depthwise_conv(x).chunk(2, dim=1)
         x = x1 * torch.sigmoid(x2)

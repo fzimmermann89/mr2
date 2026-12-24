@@ -37,9 +37,11 @@ class AbsolutePositionEncoding(Module):
 
         coords = [unsqueeze_right(torch.linspace(-1, 1, base_resolution), i) for i in range(n_dim)]
         if include_radii:
-            for n in range(2, n_dim + 1):
-                for combination in combinations(coords, n):
-                    coords.append((2 * sum([c**2 for c in combination])) ** 0.5 - 1)
+            coords += [
+                (2 * sum(c**2 for c in combination)) ** 0.5 - 1
+                for n in range(2, n_dim + 1)
+                for combination in combinations(tuple(coords), n)
+            ]
         n_freqs = ceil(n_features / len(coords) / 2)
         freqs = unsqueeze_right((base_resolution) ** torch.linspace(0, 1, n_freqs), n_dim)
         encoding = []

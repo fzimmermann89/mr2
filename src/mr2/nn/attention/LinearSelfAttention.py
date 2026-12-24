@@ -73,7 +73,7 @@ class LinearSelfAttention(Module):
         """Apply linear self-attention."""
         orig_dtype = x.dtype
         if x.dtype == torch.float16:
-            x = x.float()
+            x = x.to(self.to_qkv.weight.dtype)
         if not self.features_last:
             x = x.moveaxis(1, -1)
         spatial_shape = x.shape[1:-1]
@@ -89,11 +89,14 @@ class LinearSelfAttention(Module):
         # Append a constant value channel to calculate the numerator and its
         # normalizer with the same two matrix multiplications.
         value = torch.nn.functional.pad(value, (0, 1), mode='constant', value=1.0)
-        attn = query @ (key.transpose(-1, -2) @ value)
+        with torch.autocast(x.device.type, enabled=False):
+            if query.dtype == torch.float16:
+                query, key, value = query.float(), key.float(), value.float()
+            attn = query @ (key.transpose(-1, -2) @ value)
         normalization = attn[..., -1:] + self.eps
         attn = attn[..., :-1] / normalization
         attn = rearrange(attn, 'batch head sequence channels -> batch sequence (head channels)')
-        out = self.to_out(attn)
+        out = self.to_out(attn.to(qkv.dtype))
         out = out.to(orig_dtype)
         out = out.unflatten(-2, spatial_shape)
         if not self.features_last:

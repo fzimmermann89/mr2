@@ -6,7 +6,7 @@ import torch
 class GroupNorm(torch.nn.GroupNorm):
     """A 32-bit GroupNorm with (optional) automatic group size selection.
 
-    Casts to float32 before calling the parent class to avoid instabilities in mixed precision training.
+    The input and the parameters are cast to float32 to avoid instabilities in mixed precision training.
 
     If `n_groups` is not provided, the number of groups is selected automatically as follows:
 
@@ -59,13 +59,14 @@ class GroupNorm(torch.nn.GroupNorm):
         -------
             The output tensor.
         """
-        return super().__call__(x.float()).type(x.dtype)
+        return super().__call__(x)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Apply GroupNorm."""
         if self.features_last:
             x = x.moveaxis(-1, 1)
-        result = super().forward(x.float()).type(x.dtype)
+        weight, bias = (None if p is None else p.float() for p in (self.weight, self.bias))
+        result = torch.nn.functional.group_norm(x.float(), self.num_groups, weight, bias, self.eps).type(x.dtype)
         if self.features_last:
             result = result.moveaxis(1, -1)
         return result

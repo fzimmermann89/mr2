@@ -114,3 +114,10 @@ def test_gated_unet_backward() -> None:
     for name, parameter in unet.named_parameters():
         assert parameter.grad is not None, f'{name}.grad is None'
         assert not parameter.grad.isnan().any(), f'{name}.grad is NaN'
+
+
+@pytest.mark.parametrize('network', [UNet, AttentionGatedUNet])
+def test_unet_single_level(network: type[UNet] | type[AttentionGatedUNet]) -> None:
+    """Networks without downsampling can be created."""
+    unet = network(n_dim=2, n_channels_in=1, n_channels_out=1, n_features=(8,))
+    assert unet(torch.zeros(1, 1, 16, 16)).shape == (1, 1, 16, 16)

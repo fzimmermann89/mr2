@@ -173,7 +173,7 @@ class SpatialTransformerBlock(CondMixin, Module):
         self.transformer_blocks = Sequential()
         for group in (g for _ in range(depth) for g in dim_groups):
             if not self.features_last:
-                group = tuple(g - 1 if g < 0 else g for g in group)
+                group = tuple(g - 1 for g in group)
             block = BasicTransformerBlock(
                 hidden_dim,
                 n_heads,
@@ -183,7 +183,7 @@ class SpatialTransformerBlock(CondMixin, Module):
                 rope_embed_fraction=rope_embed_fraction,
                 attention_neighborhood=attention_neighborhood,
             )
-            self.transformer_blocks.append(PermutedBlock(group, block, features_last=True))
+            self.transformer_blocks.append(PermutedBlock(group, block, features_dim=-1))
         self.proj_out = zero_init(Linear(hidden_dim, channels))
 
     def forward(self, x: torch.Tensor, *, cond: torch.Tensor | None = None) -> torch.Tensor:

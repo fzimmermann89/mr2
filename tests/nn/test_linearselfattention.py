@@ -1,6 +1,7 @@
 """Tests for LinearSelfAttention module."""
 
 import pytest
+import torch
 from mr2.nn.attention import LinearSelfAttention
 from mr2.utils import RandomGenerator
 
@@ -56,3 +57,14 @@ def test_linear_self_attention(
     assert attn.to_qkv.bias.grad is not None, 'No gradient computed for to_qkv.bias'
     assert attn.to_out.weight.grad is not None, 'No gradient computed for to_out.weight'
     assert attn.to_out.bias.grad is not None, 'No gradient computed for to_out.bias'
+
+
+def test_linear_self_attention_half_precision() -> None:
+    """Sums over many pixels do not overflow with autocast, half precision models work."""
+    torch.manual_seed(0)
+    x = RandomGenerator(seed=42).float32_tensor((1, 8, 256, 256), low=0.5)
+    attention = LinearSelfAttention(n_channels_in=8, n_channels_out=8, n_heads=1)
+    expected = attention(x)
+    with torch.autocast('cpu', torch.float16):
+        torch.testing.assert_close(attention(x).float(), expected, atol=1e-2, rtol=1e-2)
+    assert attention.half()(x.half()).dtype == torch.float16

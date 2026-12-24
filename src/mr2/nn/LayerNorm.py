@@ -62,11 +62,9 @@ class LayerNorm(CondMixin, Module):
     def forward(self, x: torch.Tensor, *, cond: torch.Tensor | None = None) -> torch.Tensor:
         """Apply layer normalization to the input tensor."""
         dim = -1 if self.features_last else 1
-        dtype = x.dtype
-        x = x.float()
-        var, mean = torch.var_mean(x, dim=dim, unbiased=False, keepdim=True)
-        x = (x - mean) * (var + 1e-5).rsqrt()
-        x = x.to(dtype)
+        x = x.movedim(dim, -1)
+        x = torch.nn.functional.layer_norm(x.float(), x.shape[-1:]).to(x.dtype)
+        x = x.movedim(-1, dim)
 
         if self.weight is not None and self.bias is not None:
             if self.features_last:
