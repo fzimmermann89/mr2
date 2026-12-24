@@ -27,3 +27,10 @@ def test_analytic_cartesian_dc(
     assert torch.isfinite(dc.log_weight.grad)
     assert image_noisy.grad.device.type == device
     assert torch.isfinite(image_noisy.grad).all()
+
+
+def test_analytic_cartesian_dc_repeated_samples(kdata_us: KData, image_noisy: torch.Tensor) -> None:
+    """The closed-form solution requires that each k-space point is sampled at most once."""
+    repeated = kdata_us[..., [0, *range(kdata_us.shape[-2])], :]
+    with pytest.raises(ValueError):
+        AnalyticCartesianDC(1.0)(image_noisy, repeated)
