@@ -141,3 +141,13 @@ def test_dictionary_matching_op_invalid_atoms(dtype: torch.dtype, invalid_value:
     assert operator.y is old_y
     (matched,) = operator(torch.ones(2, 1, dtype=dtype))
     torch.testing.assert_close(matched, torch.ones(1, dtype=dtype))
+
+
+def test_dictionary_matching_op_single_time_course() -> None:
+    """A signal without any voxel dimensions can be matched."""
+    model = InversionRecovery(torch.tensor([0.1, 0.5, 2.0]))
+    t1 = torch.tensor([0.5, 1.0])
+    operator = DictionaryMatchOp(model, index_of_scaling_parameter=0).append(torch.ones(1), t1)
+    m0, matched_t1 = operator(3 * model(torch.ones(1), t1)[0][:, 1])
+    torch.testing.assert_close(m0, torch.tensor(3.0))
+    torch.testing.assert_close(matched_t1, torch.tensor(1.0))

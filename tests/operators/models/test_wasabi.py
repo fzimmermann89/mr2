@@ -4,7 +4,7 @@ from collections.abc import Sequence
 
 import pytest
 import torch
-from mr2.operators.models import WASABI
+from mr2.operators.models import WASABI, WASABITI
 from mr2.utils import RandomGenerator
 from mr2.utils.reshape import unsqueeze_right
 from tests import autodiff_test
@@ -132,3 +132,21 @@ def test_wasabi_cuda(parameter_shape: Sequence[int] = (2, 5, 3), contrast_dim_sh
     (signal,) = model(b0_shift, relative_b1, c, a)
     assert signal.is_cpu
     assert signal.isfinite().all()
+
+
+def test_wasabi_gradient_at_zero() -> None:
+    """The gradient is finite on resonance without B1."""
+    b0_shift, relative_b1 = torch.zeros(2, 1).requires_grad_()
+    one = torch.ones(1)
+    wasabi, wasabiti = WASABI(0.0), WASABITI(0.0, recovery_time=1.0)
+    for signal in (*wasabi(b0_shift, relative_b1, one, one), *wasabiti(b0_shift, relative_b1, one)):
+        for gradient in torch.autograd.grad(signal.sum(), (b0_shift, relative_b1)):
+            assert gradient.isfinite().all()
+
+
+def test_wasabi_integer_offsets() -> None:
+    """Integer offsets give the same signal as floating point offsets."""
+    offsets, zero, one = torch.tensor([-1, 0, 1]), torch.zeros(1, dtype=torch.long), torch.ones(1)
+    torch.testing.assert_close(WASABI(offsets)(zero, one, one, one), WASABI(offsets.float())(zero, one, one, one))
+    integer, floating = WASABITI(offsets, recovery_time=1.0), WASABITI(offsets.float(), recovery_time=1.0)
+    torch.testing.assert_close(integer(zero, one, one), floating(zero, one, one))

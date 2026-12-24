@@ -102,7 +102,7 @@ class GaussianRFPulse(SliceRFPulseBase):
             RF Gaussian FWHM relative to pulse duration.
         """
         super().__init__()
-        self.register_buffer('fwhm_fraction', torch.as_tensor(fwhm_fraction))
+        self.register_buffer('fwhm_fraction', torch.as_tensor(fwhm_fraction) * 1.0)
 
     def forward(
         self, flip_angle: torch.Tensor | float, duration: torch.Tensor | float, dt: torch.Tensor | float
@@ -134,7 +134,7 @@ class SincRFPulse(SliceRFPulseBase):
             Raised-cosine apodization in ``[0, 1]``.
         """
         super().__init__()
-        self.register_buffer('time_bandwidth', torch.as_tensor(time_bandwidth))
+        self.register_buffer('time_bandwidth', torch.as_tensor(time_bandwidth) * 1.0)
         self.register_buffer('apodization', torch.as_tensor(apodization))
 
     def forward(

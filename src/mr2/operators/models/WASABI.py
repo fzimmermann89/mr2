@@ -105,10 +105,11 @@ class WASABI(SignalModel[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]
         offsets_shifted = offsets - b0_shift
         b1 = b1_nominal * relative_b1
 
+        # clamp to avoid NaN in the gradient of the square root at zero
+        frequency_squared = (b1 * self.gamma) ** 2 + offsets_shifted**2
+        effective_frequency = frequency_squared.clamp_min(torch.finfo(frequency_squared.dtype).tiny).sqrt()
+
         signal = c * (
-            1
-            - a
-            * (torch.pi * b1 * self.gamma * rf_duration) ** 2
-            * torch.sinc(rf_duration * torch.sqrt((b1 * self.gamma) ** 2 + offsets_shifted**2)) ** 2
+            1 - a * (torch.pi * b1 * self.gamma * rf_duration) ** 2 * torch.sinc(rf_duration * effective_frequency) ** 2
         )
         return (signal,)

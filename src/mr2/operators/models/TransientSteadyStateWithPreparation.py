@@ -135,7 +135,7 @@ class TransientSteadyStateWithPreparation(SignalModel[torch.Tensor, torch.Tensor
             self.delay_after_preparation, ndim - self.delay_after_preparation.ndim
         )
         # leftmost is time
-        sampling_time = unsqueeze_right(self.sampling_time, m0.ndim - self.sampling_time.ndim + 1)
+        sampling_time = unsqueeze_right(self.sampling_time, ndim - self.sampling_time.ndim + 1)
 
         # effect of preparation pulse
         m_start = m0 * m0_scaling_preparation

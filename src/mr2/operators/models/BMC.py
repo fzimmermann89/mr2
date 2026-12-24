@@ -2,9 +2,11 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from copy import copy as shallowcopy
 
 import torch
 from torch.utils.checkpoint import checkpoint as activation_checkpoint
+from typing_extensions import Self
 
 from mr2.data.Dataclass import Dataclass
 from mr2.data.SpatialDimension import SpatialDimension
@@ -34,6 +36,10 @@ class MTSaturation(ABC, TensorAttributeMixin):
         super().__init__()
         self.pool_index = pool_index
         self.t2 = t2
+
+    def with_t2(self, t2: torch.Tensor) -> Self:
+        """Return the same lineshape model with different T2."""
+        return type(self)(self.pool_index, t2)
 
     @abstractmethod
     def __call__(self, delta_omega: torch.Tensor) -> torch.Tensor:
@@ -74,6 +80,10 @@ class SuperLorentzianMT(MTSaturation):
         """Initialize the super-Lorentzian MT model."""
         super().__init__(pool_index=pool_index, t2=t2)
         self.samples = samples
+
+    def with_t2(self, t2: torch.Tensor) -> Self:
+        """Return the same lineshape model with different T2."""
+        return type(self)(self.pool_index, t2, self.samples)
 
     def __call__(self, delta_omega: torch.Tensor) -> torch.Tensor:
         r"""Evaluate \(G(\Delta)\) [s].
@@ -146,8 +156,7 @@ class Parameters(Dataclass):
         return int(self.equilibrium_magnetization.shape[-1])
 
     @property
-    def ndim(self) -> int:
-        """Broadcast ndim of parameter batch dimensions."""
+    def _ndim_without_b1(self) -> int:
         ndim = max(
             self.equilibrium_magnetization.ndim,
             self.t1.ndim,
@@ -158,9 +167,37 @@ class Parameters(Dataclass):
             ndim = max(ndim, self.chemical_shift.ndim)
         if self.static_off_resonance is not None:
             ndim = max(ndim, self.static_off_resonance.ndim + 1)
-        if self.relative_b1 is not None:
-            ndim = max(ndim, self.relative_b1.ndim + 1)
+        if self.mt_saturation is not None:
+            ndim = max(ndim, self.mt_saturation.t2.ndim + 1)
         return ndim
+
+    @property
+    def ndim(self) -> int:
+        """Broadcast ndim of parameter batch dimensions."""
+        return max(self._ndim_without_b1, 0 if self.relative_b1 is None else self.relative_b1.ndim + 1)
+
+    def _unsqueeze_isochromats(self, n_isochromats: int) -> Self:
+        """Insert a singleton isochromat dimension after the batch dimensions.
+
+        A `relative_b1` with more dimensions than the other parameters and a last dimension of size `n_isochromats` is
+        assumed to already describe the individual isochromats.
+        """
+        new = shallowcopy(self)
+        new.equilibrium_magnetization = self.equilibrium_magnetization.unsqueeze(-2)
+        new.t1 = self.t1.unsqueeze(-2)
+        new.t2 = self.t2.unsqueeze(-2)
+        new.exchange_rate = self.exchange_rate.unsqueeze(-3)
+        if self.chemical_shift is not None:
+            new.chemical_shift = self.chemical_shift.unsqueeze(-2)
+        if self.static_off_resonance is not None:
+            new.static_off_resonance = self.static_off_resonance.unsqueeze(-1)
+        if self.relative_b1 is not None:
+            b1 = self.relative_b1
+            has_isochromats = b1.ndim >= self._ndim_without_b1 and b1.shape[-1:] == (n_isochromats,)
+            new.relative_b1 = b1 if has_isochromats else b1.unsqueeze(-1)
+        if self.mt_saturation is not None:
+            new.mt_saturation = self.mt_saturation.with_t2(self.mt_saturation.t2.unsqueeze(-1))
+        return new
 
 
 def system_recovery_vector(parameters: Parameters) -> torch.Tensor:
@@ -176,8 +213,6 @@ def system_recovery_vector(parameters: Parameters) -> torch.Tensor:
         batch_shape = torch.broadcast_shapes(batch_shape, parameters.chemical_shift.shape[:-1])
     if parameters.static_off_resonance is not None:
         batch_shape = torch.broadcast_shapes(batch_shape, parameters.static_off_resonance.shape)
-    if parameters.relative_b1 is not None:
-        batch_shape = torch.broadcast_shapes(batch_shape, parameters.relative_b1.shape)
     c = torch.zeros(*batch_shape, 3 * parameters.n_pools, device=m0.device, dtype=m0.dtype)
     c[..., 2 * parameters.n_pools :] = (1.0 / t1) * m0
     return c
@@ -346,6 +381,7 @@ def system_rf_matrix(
     batch = torch.broadcast_shapes(
         m0.shape[:-1],
         amp.shape,
+        parameters.mt_saturation.t2.shape if parameters.mt_saturation is not None else (),
         phase.shape,
         freq.shape,
         extra_dw.shape,
@@ -801,38 +837,22 @@ class SliceSelectiveRFBlock(BMCBlock):
                 f'Isochromat axis mismatch: state has {n_iso} isochromats but positions define {self.n_iso}.'
             )
 
+        # Each isochromat has its own pulse and is treated as an additional batch dimension.
+        parameters = parameters._unsqueeze_isochromats(n_iso)
+        batch_ndim = max(parameters.ndim - 1, state.ndim - 2)
+
+        def unsqueeze_isochromats(x: torch.Tensor) -> torch.Tensor:
+            # (time, ...) -> (time, ..., isochromats)
+            return unsqueeze_right(x, batch_ndim - x.ndim).unsqueeze(-1) if x.ndim else x
+
         profile = self.slice_profile(self.positions.z.to(state))
-        effective_rf_amplitude = self._block.rf_amplitude[..., None] * profile
-        effective_rf_phase = self._block.rf_phase
-        if parameters.relative_b1 is not None:
-            rb1 = parameters.relative_b1.to(device=effective_rf_amplitude.device)
-            has_iso_axis = rb1.ndim > 0 and rb1.shape[-1] == self.n_iso
-            rb1 = rb1.unsqueeze(0) if has_iso_axis else rb1.unsqueeze(0).unsqueeze(-1)
-            if rb1.is_complex():
-                effective_rf_amplitude = effective_rf_amplitude * rb1.abs().to(effective_rf_amplitude)
-                effective_rf_phase = torch.as_tensor(
-                    self._block.rf_phase, device=state.device, dtype=state.real.dtype
-                ) + rb1.angle().to(device=state.device, dtype=state.real.dtype)
-            else:
-                effective_rf_amplitude = effective_rf_amplitude * rb1.to(effective_rf_amplitude)
         effective_block = PiecewiseRFBlock(
-            rf_amplitude=effective_rf_amplitude,
-            rf_phase=effective_rf_phase,
-            rf_frequency=self._block.rf_frequency,
-            dt=self._block.dt,
-            extra_off_resonance=self._block.extra_off_resonance,
+            rf_amplitude=unsqueeze_isochromats(self._block.rf_amplitude) * profile,
+            rf_phase=unsqueeze_isochromats(self._block.rf_phase),
+            rf_frequency=unsqueeze_isochromats(self._block.rf_frequency),
+            dt=unsqueeze_isochromats(self._block.dt),
         )
-        effective_parameters = Parameters(
-            equilibrium_magnetization=parameters.equilibrium_magnetization,
-            t1=parameters.t1,
-            t2=parameters.t2,
-            exchange_rate=parameters.exchange_rate,
-            chemical_shift=parameters.chemical_shift,
-            static_off_resonance=parameters.static_off_resonance,
-            relative_b1=None,
-            mt_saturation=parameters.mt_saturation,
-        )
-        state, outputs = effective_block(effective_parameters, state.unsqueeze(-3))
+        state, outputs = effective_block(parameters, state.unsqueeze(-3))
         return state.squeeze(-3), outputs
 
 
@@ -947,9 +967,9 @@ class GradientBlock(BMCBlock):
             self.positions,
         )
 
+        parameters = parameters._unsqueeze_isochromats(n_iso)
         matrix = system_base_matrix(parameters, 0.0, extra_off_resonance)
         c = system_recovery_vector(parameters)
-        c = c.unsqueeze(-2)
         duration = self._duration.unsqueeze(-1)
         state = apply_propagation_step(state, propagation_step(matrix, c, duration))
         return state, ()
