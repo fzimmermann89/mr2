@@ -20,6 +20,7 @@ import ismrmrd.serialization
 import numpy as np
 import torch
 from einops import rearrange
+from ismrmrd.hdf5 import acquisition_dtype
 from typing_extensions import Self, TypeVar, overload
 
 if TYPE_CHECKING:
@@ -32,7 +33,6 @@ from mr2.data.AcqInfo import (
     convert_time_stamp_from_siemens,
     convert_time_stamp_to_osi2,
     convert_time_stamp_to_siemens,
-    write_acqinfo_to_ismrmrd_acquisition_,
 )
 from mr2.data.bart import (
     BART_IMAGE_DIMS,
@@ -642,7 +642,7 @@ class KData(Dataclass):
         # unique counts of acquisitions for each combination of other **and k2**
         n_acqs_per_other_and_k2 = torch.unique(n_acqs_per_other_and_k2)
 
-        if len(n_acqs_per_other_and_k2) == 1:
+        if len(n_acqs_per_other_and_k2) == 1 and len(n_acqs_per_other) == 1:
             # This is the most common case:
             # All other and k2 combinations have the same number of acquisitions which we can use as k1
             # to reshape to (other, coils, k2, k1, k0)
@@ -715,15 +715,21 @@ class KData(Dataclass):
                 )
         return super().squeeze(dim)
 
-    def to_file(self, filename: FileOrPath) -> None:
+    def to_file(self, filename: str | PathLike[str]) -> None:
         """Save KData as ISMRMRD dataset to file.
 
         Parameters
         ----------
         filename
             path to the ISMRMRD file
+
+        Raises
+        ------
+        `FileExistsError`
+            If the file already exists. ISMRMRD would append to the existing data.
         """
-        ismrmrd_version = int(version('ismrmrd').split('.')[0])
+        if Path(filename).exists():
+            raise FileExistsError(f'{filename} already exists.')
         header = self.header.to_ismrmrd()
         header.acquisitionSystemInformation.receiverChannels = self.data.shape[-4]
 
@@ -744,26 +750,31 @@ class KData(Dataclass):
         else:
             convert_time_stamp = convert_time_stamp_to_siemens  # 2.5ms time steps
 
-        with ismrmrd.Dataset(filename, 'dataset', create_if_needed=True) as dataset:
-            dataset.write_xml_header(header.toXML('utf-8'))
+        flattened = self.rearrange('... coils k2 k1 k0 -> (... k2 k1) coils 1 1 k0')
+        n_acquisitions, n_coils, _, _, n_k0 = flattened.shape
+        # Siemens assumes a fft to go from k-space to image space
+        data = flattened.data.conj_physical() if self.header.vendor.lower() == 'siemens' else flattened.data
+        data = rearrange(torch.view_as_real(data), 'acquisitions coils 1 1 k0 real -> acquisitions (coils k0 real)')
+        traj = flattened.traj.as_tensor(-1).flip(-1)  # zyx -> xyz
+        traj = traj.broadcast_to(n_acquisitions, 1, 1, 1, n_k0, 3).flatten(1)
 
-            flattened = self.rearrange('... coils k2 k1 k0 -> (... k2 k1) coils 1 1 k0')
-            for scan_counter, acq in enumerate(flattened):
-                ismrmrd_acq = ismrmrd.Acquisition()
-                ismrmrd_acq.resize(
-                    number_of_samples=acq.shape[-1], active_channels=acq.shape[-4], trajectory_dimensions=3
-                )
-                ismrmrd_acq.available_channels = acq.shape[-4]
-                ismrmrd_acq.version = ismrmrd_version
-                ismrmrd_acq.scan_counter = 0
-                write_acqinfo_to_ismrmrd_acquisition_(acq.header.acq_info, ismrmrd_acq, convert_time_stamp)
-                ismrmrd_acq.traj[:] = acq.traj.as_tensor(-1).squeeze().cpu().numpy()[:, ::-1]  # zyx -> xyz
-                ismrmrd_acq.center_sample = np.argmin(np.abs(ismrmrd_acq.traj[:, 0]))
-                acq_data = acq.data.squeeze().cpu().numpy()
-                # Siemens assumes a fft to go from k-space to image space
-                ismrmrd_acq.data[:] = acq_data.conj() if self.header.vendor.lower() == 'siemens' else acq_data
-                ismrmrd_acq.scan_counter = scan_counter
-                dataset.append_acquisition(ismrmrd_acq)
+        acquisitions = np.empty(n_acquisitions, dtype=acquisition_dtype)
+        head = acquisitions['head']
+        head[:] = flattened.header.acq_info.to_ismrmrd_headers(convert_time_stamp)
+        head['version'] = int(version('ismrmrd').split('.')[0])
+        head['scan_counter'] = np.arange(n_acquisitions)
+        head['number_of_samples'] = n_k0
+        head['active_channels'] = head['available_channels'] = n_coils
+        head['trajectory_dimensions'] = 3
+        # The data and trajectory of each acquisition have a variable length in the ISMRMRD format.
+        acquisitions['data'][:] = list(data.float().numpy(force=True))
+        acquisitions['traj'][:] = list(traj.float().numpy(force=True))
+        head['center_sample'] = np.abs(traj[:, ::3].numpy(force=True)).argmin(-1)
+
+        with ismrmrd.Dataset(filename, 'dataset') as dataset:
+            dataset.write_xml_header(header.toXML('utf-8'))
+        with h5py.File(filename, 'r+') as file:
+            file.create_dataset('dataset/data', data=acquisitions, maxshape=(None,))
 
     def to_bart(
         self,
@@ -1098,7 +1109,7 @@ class KData(Dataclass):
             raise ValueError('Recon matrix along x should be equal or larger than encoding matrix along x.')
 
         # Starting and end point of image after removing oversampling
-        start_cropped_readout = (self.header.encoding_matrix.x - self.header.recon_matrix.x) // 2
+        start_cropped_readout = self.header.encoding_matrix.x // 2 - self.header.recon_matrix.x // 2
         end_cropped_readout = start_cropped_readout + self.header.recon_matrix.x
 
         def crop_readout(data_to_crop: torch.Tensor) -> torch.Tensor:

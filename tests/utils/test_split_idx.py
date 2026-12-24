@@ -29,3 +29,11 @@ def test_split_idx(ni_per_block, ni_overlap, cyclic, unique_values_in_last_block
 
     # Make sure sequence is correctly split
     torch.testing.assert_close(torch.unique(vals[-1, :]), unique_values_in_last_block)
+
+
+def test_split_idx_cyclic_without_overlap() -> None:
+    """Only the last block is filled with values from the beginning if required."""
+    torch.testing.assert_close(split_idx(torch.arange(6), 3, cyclic=True), torch.tensor([[0, 1, 2], [3, 4, 5]]))
+    torch.testing.assert_close(
+        split_idx(torch.arange(7), 3, cyclic=True), torch.tensor([[0, 1, 2], [3, 4, 5], [6, 0, 1]])
+    )

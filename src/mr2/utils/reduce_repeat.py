@@ -15,33 +15,32 @@ def reduce_repeat(tensor: torch.Tensor, tol: float = 1e-6, dim: Sequence[int] | 
     tensor
         Input tensor
     tol
-        tolerance.
+        tolerance. Integer and boolean tensors are always compared exactly.
     dim
         dimensions to try to reduce to singletons. `None` means all.
     """
-    if tensor.is_complex():
-        real = reduce_repeat(tensor.real, tol, dim)
-        imag = reduce_repeat(tensor.imag, tol, dim)
-        return real + 1j * imag
-
     if dim is not None:
         dim = normalize_indices(tensor.ndim, dim, unique=False)
+    values = torch.view_as_real(tensor.resolve_conj()) if tensor.is_complex() else tensor
+
+    def is_constant(x: torch.Tensor, d: int) -> bool:
+        low, high = x.aminmax(dim=d)
+        # exact comparison of integers and booleans, as their difference can overflow
+        return bool(((high - low <= tol) if x.is_floating_point() else (high == low)).all())
 
     def can_be_singleton(d: int) -> bool:
         if dim is not None and d not in dim:
             # not in the list of dimensions to reduce
             return False
-        if tensor.stride(d) == 0:
-            # broadcasted dimension
+        if tensor.stride(d) == 0 or tensor.shape[d] == 1:
+            # broadcasted or singleton dimension
             return True
-        if tol >= 0 and tensor.dtype == torch.bool:
-            # either all true or all false
-            return bool((tensor.all(dim=d) | ~tensor.any(dim=d)).all())
+        # Checking a single line first avoids reading the full tensor for most non-constant dimensions.
+        line = tuple(slice(None) if i == d else slice(n // 2, n // 2 + 1) for i, n in enumerate(tensor.shape))
+        return is_constant(values[line], d) and is_constant(values, d)
 
-        # If the distance between min and max is smaller than the tolerance, all values are the same.
-        return bool(torch.all((tensor.amax(dim=d) - tensor.amin(dim=d)) <= tol).item())
-
-    take_first = slice(0, 1)
-    take_all = slice(None)
-    index = tuple(take_first if can_be_singleton(dim) else take_all for dim in range(tensor.ndim))
-    return tensor[index]
+    index = tuple(slice(0, 1) if can_be_singleton(d) else slice(None) for d in range(tensor.ndim))
+    reduced = tensor[index]
+    # A view keeps the memory of the full tensor alive, but a copy would allocate remaining broadcasted dimensions.
+    broadcasted = any(stride == 0 and n > 1 for n, stride in zip(reduced.shape, reduced.stride(), strict=True))
+    return reduced if broadcasted or reduced.shape == tensor.shape else reduced.clone()

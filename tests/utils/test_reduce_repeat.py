@@ -36,3 +36,4 @@ def test_reduce_repeat_dim() -> None:
     expanded = original.expand(5, 2, 2, 5)
     result = reduce_repeat(expanded, tol=0, dim=(1, -2))
     assert result.shape == (5, 1, 1, 5)
+    assert result.untyped_storage().nbytes() == original.untyped_storage().nbytes()  # still broadcasted

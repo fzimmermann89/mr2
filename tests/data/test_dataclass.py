@@ -719,7 +719,9 @@ def test_dataclass_detach() -> None:
     detached.child.floattensor = detached.child.floattensor * parameter2
     detached.child.floattensor.sum().backward()
 
-    torch.testing.assert_close(b.child.floattensor, original * parameter1 * parameter2, msg='data is not shared.')
+    torch.testing.assert_close(b.child.floattensor, original * parameter1, msg='original should not change.')
+    assert b.child.floattensor.requires_grad, 'original should not be detached.'
+    assert b.child.floattensor2.data_ptr() == detached.child.floattensor2.data_ptr(), 'data is not shared.'
     assert parameter1.grad is None, 'detached after multiplication -> no gradient should be computed'
     assert parameter2.grad is not None, 'used after the detach -> gradient should be computed'
 

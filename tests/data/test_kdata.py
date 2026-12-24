@@ -535,7 +535,7 @@ def test_KData_remove_readout_os(monkeypatch, random_kheader: KHeader) -> None:
 
     # Create kspace and image with oversampling
     phantom_os = EllipsePhantomTestData(n_y=n_k1, n_x=n_k0_oversampled)
-    kdata_os = phantom_os.phantom.kspace(phantom_os.ky, phantom_os.kx)
+    kdata_os = phantom_os.phantom.kspace(phantom_os.ky, phantom_os.kx) * (n_k1 * n_k0_oversampled) ** 0.5
     img_dim = SpatialDimension(z=1, y=n_k1, x=n_k0_oversampled)
     img_tensor = phantom_os.phantom.image_space(img_dim)
 
@@ -745,6 +745,8 @@ def test_KData_to_file(ismrmrd_cart, tmp_path_factory):
     torch.testing.assert_close(
         kdata.header.acq_info.acquisition_time_stamp, kdata_reload.header.acq_info.acquisition_time_stamp
     )
+    torch.testing.assert_close(kdata.header.acq_info.idx.k1, kdata_reload.header.acq_info.idx.k1)
+    torch.testing.assert_close(kdata.header.acq_info.flags, kdata_reload.header.acq_info.flags)
     assert kdata.header.encoding_fov.x == kdata_reload.header.encoding_fov.x
     assert kdata.header.recon_matrix == kdata_reload.header.recon_matrix
 
