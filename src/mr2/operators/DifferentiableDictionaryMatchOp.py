@@ -328,7 +328,7 @@ class DifferentiableDictionaryMatchOp(Operator[torch.Tensor, tuple[Unpack[Tin]]]
             prior_flat = [p.broadcast_to(batch_shape).flatten() for p in prior_]
             precision_flat = [lam.broadcast_to(batch_shape).to(dtype.to_real()).flatten() for lam in prior_precision_]
 
-        signal = input_signal.flatten(1).mT.to(dtype)  # (batch, m)
+        signal = input_signal.reshape(input_signal.shape[0], -1).mT.to(dtype)  # (batch, m)
         signal_real = signal.real.contiguous()
         signal_imag = signal.imag.contiguous() if signal.is_complex() else None
         dictionary = self.y.to(dtype)
@@ -398,7 +398,7 @@ class DifferentiableDictionaryMatchOp(Operator[torch.Tensor, tuple[Unpack[Tin]]]
             j_cols.insert(scaling_position, y)  # y is the partial deriv. wrt scale
             y = scale[:, None] * y
 
-        j = torch.stack(j_cols, dim=2)
+        j = torch.stack(j_cols, dim=2).to(dtype)
         residual = signal - y
 
         lhs = j.mH @ j
@@ -418,6 +418,9 @@ class DifferentiableDictionaryMatchOp(Operator[torch.Tensor, tuple[Unpack[Tin]]]
         )
         lhs = (direction.conj()[:, None] * lhs[:, index][:, :, index] * direction).real
         rhs = (direction.conj() * rhs[:, index]).real
+        # Zero signal can leave parameters unobservable. Keep their dictionary values.
+        inactive = lhs.diagonal(dim1=-2, dim2=-1) == 0
+        lhs = lhs + torch.diag_embed(inactive)
         step = torch.linalg.solve(lhs, rhs.to(lhs.dtype)) * direction
         delta = step.new_zeros(len(step), n_x).index_add(1, index, step)
 
@@ -427,6 +430,6 @@ class DifferentiableDictionaryMatchOp(Operator[torch.Tensor, tuple[Unpack[Tin]]]
         ]
         params = cast(tuple[Unpack[Tin]], tuple(result))
         if return_signal:
-            y_approx = y + (j.to(delta.dtype) @ delta.unsqueeze(-1)).squeeze(-1)
+            y_approx = y + (j @ delta.to(j.dtype).unsqueeze(-1)).squeeze(-1)
             return params, y_approx.mT.reshape(input_signal.shape)
         return params

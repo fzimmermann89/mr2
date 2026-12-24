@@ -38,7 +38,7 @@ class DictionaryMatchOp(Operator[torch.Tensor, tuple[Unpack[Tin]]]):
         self,
         generating_function: Callable[[Unpack[Tin]], tuple[torch.Tensor,]],
         index_of_scaling_parameter: int | None = None,
-        batch_size: int = 1024 * 1024,
+        batch_size: int = 64 * 1024,
     ):
         """Initialize DictionaryMatchOp.
 
@@ -162,7 +162,7 @@ class DictionaryMatchOp(Operator[torch.Tensor, tuple[Unpack[Tin]]]):
         dtype = torch.result_type(input_signal, self.y)
 
         matches = []
-        for chunk in input_signal.flatten(1).mT.split(self.batch_size, dim=0):
+        for chunk in input_signal.reshape(input_signal.shape[0], -1).mT.split(self.batch_size, dim=0):
             similarity = chunk.to(dtype) @ self.y.conj().to(dtype)  # batch m, m idx  -> batch idx')
             if similarity.is_complex():
                 similarity = similarity.real.square() + similarity.imag.square()
@@ -173,7 +173,7 @@ class DictionaryMatchOp(Operator[torch.Tensor, tuple[Unpack[Tin]]]):
             if self._index_of_scaling_parameter is not None and self.inverse_norm_y is not None:
                 # replace the scaling argument with the correct scaling factor
                 scale = (chunk * self.y[:, idx].mH).sum(1) * self.inverse_norm_y[idx]
-                match.insert(self._index_of_scaling_parameter, scale)
+                match.insert(self._index_of_scaling_parameter % (len(match) + 1), scale)
             matches.append(match)
-        result = tuple([torch.cat(m).reshape(*batch_shape) for m in zip(*matches, strict=True)])
+        result = tuple([torch.cat(m).reshape(batch_shape) for m in zip(*matches, strict=True)])
         return cast(tuple[Unpack[Tin]], result)

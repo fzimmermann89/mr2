@@ -22,6 +22,7 @@ from mr2.operators.models.BMC import (
     initial_state,
 )
 from mr2.operators.SignalModel import SignalModel
+from mr2.utils import RandomGenerator
 from mr2.utils.slice_profiles import (
     GaussianRFPulse,
     SincRFPulse,
@@ -556,6 +557,7 @@ def test_slice_rf_pulse_templates_match_flip_angle_and_zero_phase(pulse_cls: typ
     achieved_flip_angle = 2 * torch.pi * GYROMAGNETIC_RATIO_PROTON * dt * (rf * torch.exp(1j * phase)).sum()
     expected_flip_angle = torch.complex(flip_angle, torch.zeros_like(flip_angle))
     torch.testing.assert_close(achieved_flip_angle, expected_flip_angle, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(pulse_cls(1)(flip_angle, duration, dt), pulse_cls(1.0)(flip_angle, duration, dt))
 
 
 @pytest.mark.cuda
@@ -1113,3 +1115,36 @@ def test_bmsim_cuda() -> None:
     )
     assert signal.is_cuda
     assert signal.isfinite().all()
+
+
+@pytest.mark.parametrize('n_voxels', [3, 5])  # 5 is also the number of isochromats
+def test_bmc_slice_selective_batch(n_voxels: int) -> None:
+    """Slice-selective pulses and gradients of a batch of voxels match separate simulations of the voxels."""
+    rng = RandomGenerator(0)
+    n_isochromats = 5
+    t1, t2 = rng.float32_tensor((n_voxels, 2), low=0.5, high=1), rng.float32_tensor((n_voxels, 2), low=0.03, high=0.1)
+    b0, b1 = rng.float32_tensor((n_voxels,), low=-50, high=50), rng.float32_tensor((n_voxels,), low=0.8, high=1.2)
+    mt_t2 = rng.float32_tensor((n_voxels,), low=1e-5, high=1e-3)
+    position = SpatialDimension(torch.linspace(-2e-3, 2e-3, n_isochromats), torch.zeros(1), torch.zeros(1))
+    sequence = BMCSequence(
+        [
+            SliceSelectiveRFBlock(torch.tensor([200.0, 400.0]), SliceGaussian(3e-3), position, dt=5e-4),
+            GradientBlock(2e-3, position, gradient_z=torch.tensor(5e-3)),
+        ]
+    )
+
+    def simulate(voxel: slice | int) -> torch.Tensor:
+        parameters = Parameters(
+            equilibrium_magnetization=torch.tensor([1.0, 0.3]),
+            t1=t1[voxel],
+            t2=t2[voxel],
+            exchange_rate=torch.tensor([[0.0, 20.0], [60.0, 0.0]]),
+            chemical_shift=torch.tensor([0.0, 30.0]),
+            static_off_resonance=b0[voxel],
+            relative_b1=b1[voxel],
+            mt_saturation=LorentzianMT(1, mt_t2[voxel]),
+        )
+        state = initial_state(parameters).expand(*b0[voxel].shape, n_isochromats, 2, 3)
+        return sequence(parameters, state)[0]
+
+    torch.testing.assert_close(simulate(slice(None)), torch.stack([simulate(voxel) for voxel in range(n_voxels)]))

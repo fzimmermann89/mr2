@@ -64,6 +64,8 @@ class Parameters(Dataclass):
         shape = torch.broadcast_shapes(self.t1.shape, self.t2.shape, self.m0.shape)
         if self.relative_b1 is not None:
             shape = torch.broadcast_shapes(shape, self.relative_b1.shape)
+        if self.t1_rho is not None:
+            shape = torch.broadcast_shapes(shape, self.t1_rho.shape)
         return shape
 
     @property
@@ -73,15 +75,14 @@ class Parameters(Dataclass):
         dtype = torch.promote_types(dtype, self.m0.dtype)
         if self.relative_b1 is not None:
             dtype = torch.promote_types(dtype, self.relative_b1.dtype)
+        if self.t1_rho is not None:
+            dtype = torch.promote_types(dtype, self.t1_rho.dtype)
         return dtype
 
     @property
     def ndim(self) -> int:
         """Number of dimensions of the parameters."""
-        ndim = max(self.t1.ndim, self.t2.ndim, self.m0.ndim)
-        if self.relative_b1 is not None:
-            ndim = max(ndim, self.relative_b1.ndim)
-        return ndim
+        return len(self.shape)
 
 
 def rf_matrix(
@@ -431,8 +432,9 @@ class FispBlock(EPGBlock):
 
         flip_angles_, rf_phases_, te_, tr_ = map(torch.as_tensor, (flip_angles, rf_phases, te, tr))
         try:
-            self.flip_angles, self.rf_phases, self.te, self.tr = torch.broadcast_tensors(
-                flip_angles_, rf_phases_, te_, tr_
+            self.flip_angles, self.rf_phases, self.te, self.tr = (
+                t if t.requires_grad else t.contiguous()
+                for t in torch.broadcast_tensors(flip_angles_, rf_phases_, te_, tr_)
             )
         except RuntimeError:
             raise ValueError(
@@ -526,8 +528,9 @@ class TseBlock(EPGBlock):
         refocusing_flip_angles_ = torch.as_tensor(refocusing_flip_angles, dtype=torch.float32)
         refocusing_rf_phases_ = torch.as_tensor(refocusing_rf_phases, dtype=torch.float32)
         try:
-            self.refocusing_flip_angles, self.refocusing_rf_phases = torch.broadcast_tensors(
-                refocusing_flip_angles_, refocusing_rf_phases_
+            self.refocusing_flip_angles, self.refocusing_rf_phases = (
+                t if t.requires_grad else t.contiguous()
+                for t in torch.broadcast_tensors(refocusing_flip_angles_, refocusing_rf_phases_)
             )
         except RuntimeError:
             raise ValueError(
@@ -542,7 +545,7 @@ class TseBlock(EPGBlock):
     @property
     def duration(self) -> torch.Tensor:
         """Duration of the block."""
-        return self.te * self.refocusing_flip_angles.shape[0]
+        return self.te * torch.atleast_1d(self.refocusing_flip_angles).shape[0]
 
     def forward(
         self,
