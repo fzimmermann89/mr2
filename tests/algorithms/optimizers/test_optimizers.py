@@ -72,7 +72,7 @@ def test_callback_optimizers(optimizer) -> None:
     # callback function; if the function is called during the iterations, the
     # test is successful
     def callback(optimizer_status: OptimizerStatus) -> None:
-        _, _ = optimizer_status['iteration_number'], optimizer_status['solution'][0]
+        _, _ = optimizer_status.iteration_number, optimizer_status.solution[0]
         assert True
 
     # run optimizer

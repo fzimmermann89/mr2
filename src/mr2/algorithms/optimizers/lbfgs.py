@@ -1,6 +1,7 @@
 """LBFGS for solving non-linear minimization problems."""
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Literal
 
 import torch
@@ -11,6 +12,7 @@ from mr2.algorithms.optimizers.OptimizerStatus import OptimizerStatus
 from mr2.operators.Operator import OperatorType
 
 
+@dataclass
 class LBFGSStatus(OptimizerStatus):
     """Status of the LBFGS algorithm."""
 
