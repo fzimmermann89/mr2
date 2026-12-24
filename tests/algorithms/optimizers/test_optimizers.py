@@ -3,6 +3,7 @@
 import pytest
 import torch
 from mr2.algorithms.optimizers import OptimizerStatus, adam, lbfgs
+from mr2.algorithms.optimizers.lbfgs import LBFGSStatus
 from mr2.operators import ConstraintsOp
 from tests.operators import Rosenbrock
 
@@ -102,3 +103,32 @@ def test_callback_early_stop(optimizer) -> None:
     assert callback_check == 1
     torch.testing.assert_close(solution_callback[0], solution_iterations[0])
     torch.testing.assert_close(solution_callback[1], solution_iterations[1])
+
+
+def test_lbfgs_callback() -> None:
+    """The callback gets the accepted points, their objective, and does not cause additional evaluations."""
+    n_calls = 0
+    rosenbrock = Rosenbrock(1.0, 100.0)
+
+    def objective(*x: torch.Tensor) -> tuple[torch.Tensor]:
+        nonlocal n_calls
+        n_calls += 1
+        return rosenbrock(*x)
+
+    objectives: list[torch.Tensor] = []
+
+    def callback(status: LBFGSStatus) -> None:
+        objectives.append(status.residual)
+        assert status.iteration_number == len(objectives)
+        torch.testing.assert_close(status.residual, rosenbrock(*status.solution)[0])
+
+    initial = (torch.tensor([0.8]), torch.tensor([1.2]))
+    without_callback = lbfgs(objective, initial, learning_rate=8.0, max_iterations=10, max_evaluations=12)
+    n_calls_without_callback, n_calls = n_calls, 0
+    with_callback = lbfgs(
+        objective, initial, learning_rate=8.0, max_iterations=10, max_evaluations=12, callback=callback
+    )
+    assert n_calls == n_calls_without_callback
+    assert objectives == sorted(objectives, reverse=True)
+    torch.testing.assert_close(objectives[-1], rosenbrock(*with_callback)[0])
+    torch.testing.assert_close(with_callback, without_callback)

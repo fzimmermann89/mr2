@@ -110,7 +110,8 @@ def cg(
     max_iterations
         Maximum number of iterations.
     tolerance
-        Tolerance for the L2 norm of the residual :math:`\|r_k\|_2`.
+        Tolerance for the L2 norm of the residual :math:`\|r_k\|_2`. The iterations also stop if the residual only
+        consists of rounding errors.
     callback
         Function called at each iteration. See `CGStatus`.
 
@@ -137,10 +138,12 @@ def cg(
             raise ValueError('Shape mismatch in initial_value and right_hand_side')
         residual = tuple(rhs - op_sol for rhs, op_sol in zip(right_hand_side_, operator(*solution), strict=True))
 
-    if preconditioner_inverse is not None:
-        conjugate = preconditioner_inverse(*residual)
-    else:
-        conjugate = residual
+    direction = residual if preconditioner_inverse is None else preconditioner_inverse(*residual)
+    conjugate = direction
+
+    # Continuing after the residual has reached the rounding errors would amplify them.
+    initial_norm = max(dot(v, v).real.sqrt() for v in (right_hand_side_, residual))
+    tolerance = max(tolerance, 4 * torch.finfo(initial_norm.dtype).eps * initial_norm.item())
 
     # dummy value. new value will be set in loop before first usage
     direction_dot_residual_old: torch.Tensor | None = None
@@ -148,16 +151,12 @@ def cg(
     for iteration in range(max_iterations):
         residual_dot_residual = dot(residual, residual).real
 
-        if residual_dot_residual <= tolerance**2:  # are we done?
+        if residual_dot_residual.sqrt() <= tolerance:  # are we done?
             break
 
-        if preconditioner_inverse is not None:
-            direction = preconditioner_inverse(*residual)
-            direction_dot_residual = dot(residual, direction).real
-        else:
-            direction = residual
-            direction_dot_residual = residual_dot_residual
-
+        direction_dot_residual = (
+            residual_dot_residual if preconditioner_inverse is None else dot(residual, direction).real
+        )
         if direction_dot_residual_old is not None:  # not first iteration
             beta = direction_dot_residual / direction_dot_residual_old
             conjugate = tuple(d + beta * con for d, con in zip(direction, conjugate, strict=True))
@@ -165,6 +164,7 @@ def cg(
         alpha = direction_dot_residual / dot(conjugate, operator_conjugate).real
         solution = tuple(sol + alpha * con for sol, con in zip(solution, conjugate, strict=True))
         residual = tuple(res - alpha * op_con for res, op_con in zip(residual, operator_conjugate, strict=True))
+        direction = residual if preconditioner_inverse is None else preconditioner_inverse(*residual)
         direction_dot_residual_old = direction_dot_residual
 
         if callback is not None:

@@ -129,8 +129,8 @@ def pgd(
         lambda x: f(*x)[0],
     )
     for iteration in range(max_iterations):
+        gradient, f_y = grad_and_value_f(y)
         while stepsize > 1e-30:
-            gradient, f_y = grad_and_value_f(y)
             x = g_sum.prox(*[yi - stepsize * gi for yi, gi in zip(y, gradient, strict=True)], sigma=stepsize)
 
             if not backtracking:
@@ -145,7 +145,8 @@ def pgd(
 
             (f_x,) = f(*x)
 
-            if f_x <= quadratic_approx:
+            # allow for rounding errors, but do not accept infinite values
+            if f_x.isfinite() and f_x <= quadratic_approx + 10 * torch.finfo(f_x.dtype).eps * f_x.abs():
                 # stepsize is ok, continue to next iteration
                 break
             stepsize *= backtrack_factor

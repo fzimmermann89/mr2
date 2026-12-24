@@ -94,7 +94,7 @@ def lbfgs(
     callback
         Function to be called after each iteration. This can be used to monitor the progress of the algorithm.
         If it returns `False`, the algorithm stops at that iteration.
-        N.B. the callback is not called within the line search of LBFGS.
+        N.B. the callback is not called for the trial points within the line search of LBFGS.
         You can use the information from the `LBFGSStatus`
         to display a progress bar.
 
@@ -107,45 +107,54 @@ def lbfgs(
         params=parameters,
         lr=learning_rate,
         history_size=history_size,
-        max_iter=max_iterations,
+        max_iter=max_iterations if callback is None else 1,
         max_eval=max_evaluations,
         tolerance_grad=tolerance_grad,
         tolerance_change=tolerance_change,
         line_search_fn=line_search_fn,
     )
+    evaluations = 0
+    evaluated: tuple[torch.Tensor, ...] = ()
+    objective = torch.tensor(torch.inf)
 
-    iteration = 0
-
-    def closure():
-        nonlocal iteration
+    @torch.enable_grad()
+    def closure() -> torch.Tensor:
+        nonlocal evaluated, objective, evaluations
+        if evaluated and all(torch.equal(p, old) for p, old in zip(parameters, evaluated, strict=True)):
+            return objective  # the gradients are also still valid
+        evaluations += 1
         optim.zero_grad()
-        (residual,) = f(*parameters)
-        if not torch.isfinite(residual):
-            raise RuntimeError(f'Non-finite objective value encountered in LBFGS closure: {residual}.')
-        residual.backward()
-
+        (objective,) = f(*parameters)
+        if not torch.isfinite(objective):
+            raise RuntimeError(f'Non-finite objective value encountered in LBFGS closure: {objective}.')
+        objective.backward()
+        objective = objective.detach()
         if callback is not None:
-            state = optim.state[optim.param_groups[0]['params'][0]]
-            if state['n_iter'] > iteration:
-                # true in a new iteration, false in line search
-                status = LBFGSStatus(
-                    solution=tuple(p.detach() for p in parameters),
-                    residual=residual.detach(),
-                    iteration_number=state['n_iter'],  # status is from previous iteration
-                )
-                if callback(status) is False:
-                    raise StopIteration
-                iteration += 1
+            evaluated = tuple(p.detach().clone() for p in parameters)
+        return objective
 
-        return residual
-
-    try:  # noqa: SIM105
+    if callback is None:
         # This does NOT only perform a single step, but runs the full optimization.
         # See https://pytorch.org/docs/stable/generated/torch.optim.LBFGS.html
         optim.step(closure)
-    except StopIteration:
-        # callback asked us to stop.
-        ...
+        return tuple(p.detach() for p in parameters)
 
-    parameters = tuple(p.detach() for p in parameters)
-    return parameters
+    # Perform each iteration as a separate step to call the callback only for accepted points, not in the line search.
+    state = optim.state[parameters[0]]
+    for iteration in range(1, max_iterations + 1):
+        if max_evaluations is not None:  # a cached first evaluation is also counted by the optimizer
+            optim.param_groups[0]['max_eval'] = max_evaluations - evaluations + bool(evaluated)
+        old_objective = optim.step(closure)
+        if state['n_iter'] < iteration:  # gradient is below the tolerance
+            break
+        status = LBFGSStatus(
+            solution=tuple(p.detach() for p in parameters), residual=closure(), iteration_number=iteration
+        )
+        if callback(status) is False:
+            break
+        if (status.residual - old_objective).abs() <= tolerance_change or (
+            max_evaluations is not None and evaluations >= max_evaluations
+        ):
+            break
+
+    return tuple(p.detach() for p in parameters)

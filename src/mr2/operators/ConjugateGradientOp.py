@@ -106,8 +106,16 @@ class ConjugateGradientFunction(torch.autograd.Function):
                 raise RuntimeError('NaN in ConjugateGradientFunction.backward')
             with torch.enable_grad():
                 residual = tuple(r - ax for r, ax in zip(rhs, operator(*(s.detach() for s in solution)), strict=True))
-            grads = torch.autograd.grad(outputs=residual, inputs=inputs_with_grad, grad_outputs=z, allow_unused=True)
-            grad_iter = iter(grads)
+            # rows of the system might not depend on the inputs
+            outputs = [(ri, zi) for ri, zi in zip(residual, z, strict=True) if ri.requires_grad]
+            grad_iter = iter(
+                torch.autograd.grad(
+                    outputs=[ri for ri, _ in outputs],
+                    inputs=inputs_with_grad,
+                    grad_outputs=[zi for _, zi in outputs],
+                    allow_unused=True,
+                )
+            )
         else:
             grad_iter = iter(())
 

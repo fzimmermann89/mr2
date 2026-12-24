@@ -95,7 +95,8 @@ class OptimizerFunction(torch.autograd.Function):
         def hvp(*v: torch.Tensor) -> tuple[torch.Tensor, ...]:
             return torch.autograd.functional.vhp(lambda *x: objective(*x)[0], solution, v=v)[1]
 
-        hessian_inverse_grad = cg(hvp, grad_outputs, max_iterations=50, tolerance=1e-6)
+        tolerance = 1e-6 * torch.cat([g.flatten() for g in grad_outputs]).norm().item()
+        hessian_inverse_grad = cg(hvp, grad_outputs, max_iterations=50, tolerance=tolerance)
         with torch.enable_grad():
             dobjective_dsolution = torch.autograd.grad(objective(*solution), solution, create_graph=True)
             # - d^2_objective / d_solution d_params Hessian^-1 * grad

@@ -230,15 +230,16 @@ def admm_linear(
 
     for iteration in range(max_iterations):
         residual = tuple(ax_i - zi + ui for ax_i, zi, ui in zip(ax, z, u, strict=True))
-        gradient_step = operator_matrix.H(*residual)
-        x_gradient_step = tuple(xi - mu_ / tau_ * gi for xi, gi in zip(x, gradient_step, strict=True))
+        gradient_step = operator_matrix.H(*(ri / tau_ for ri in residual))
+        x_gradient_step = tuple(xi - mu_ * gi for xi, gi in zip(x, gradient_step, strict=True))
         x_new = f_sum.prox(*x_gradient_step, sigma=mu_)
 
         ax = operator_matrix(*x_new)
         z_new = g_sum.prox(*tuple(ax_i + ui for ax_i, ui in zip(ax, u, strict=True)), sigma=tau_)
         u = tuple(ui + ax_i - zi for ui, ax_i, zi in zip(u, ax, z_new, strict=True))
 
-        if tolerance > 0:
+        # The default split initialization cancels the first gradient step.
+        if tolerance > 0 and iteration > 0:
             change_squared = _norm_squared(tuple(old - new for old, new in zip(x, x_new, strict=True)))
             x_new_squared = _norm_squared(x_new)
             if change_squared < tolerance**2 * x_new_squared:
@@ -439,12 +440,13 @@ def admm_l2(
     def norm(values: tuple[torch.Tensor, ...]) -> torch.Tensor:
         return torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(value) for value in values]))
 
-    h = op_matrix.gram + inv_tau * a_matrix.gram
+    penalty = inv_tau * a_matrix.gram if inv_tau.numel() == 1 else a_matrix.H @ (inv_tau * a_matrix)
+    h = op_matrix.gram + penalty
     op_h_b = op_matrix.H(*b_tuple)
 
     for iteration in range(max_iterations):
-        a_h_z_minus_u = a_matrix.H(*tuple(zi - ui for zi, ui in zip(z, u, strict=True)))
-        rhs = tuple(op_rhs + inv_tau * a_rhs for op_rhs, a_rhs in zip(op_h_b, a_h_z_minus_u, strict=True))
+        a_h_z_minus_u = a_matrix.H(*(inv_tau * (zi - ui) for zi, ui in zip(z, u, strict=True)))
+        rhs = tuple(op_rhs + a_rhs for op_rhs, a_rhs in zip(op_h_b, a_h_z_minus_u, strict=True))
         x_new = cg(
             h,
             rhs,
@@ -465,11 +467,10 @@ def admm_l2(
         primal_residual = tuple(ax_i - zi for ax_i, zi in zip(ax, z_new, strict=True))
         u = tuple(ui + ri for ui, ri in zip(u, primal_residual, strict=True))
         if callback is not None or (stopping_criterion == 'residual' and tolerance > 0):
-            dual_residual = tuple(
-                inv_tau * value for value in a_matrix.H(*tuple(new - old for new, old in zip(z_new, z, strict=True)))
-            )
+            dual_residual = a_matrix.H(*(inv_tau * (new - old) for new, old in zip(z_new, z, strict=True)))
 
-        if tolerance > 0 and stopping_criterion == 'solution':
+        # In the first iteration, x can be unchanged because z and u only fit to the initial values
+        if tolerance > 0 and stopping_criterion == 'solution' and iteration > 0:
             change_squared = _norm_squared(tuple(old - new for old, new in zip(x, x_new, strict=True)))
             x_new_squared = _norm_squared(x_new)
             if change_squared < tolerance**2 * x_new_squared:
