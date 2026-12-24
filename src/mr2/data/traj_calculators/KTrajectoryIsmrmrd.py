@@ -1,15 +1,18 @@
 """Returns the trajectory saved in an ISMRMRD raw data file."""
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import ismrmrd
 import torch
 
+from mr2.data.Dataclass import Dataclass
 from mr2.data.KTrajectory import KTrajectory
 from mr2.data.SpatialDimension import SpatialDimension
 from mr2.utils.reshape import unsqueeze_at
 
 
+@dataclass
 class KTrajectoryIsmrmrd:
     """Get trajectory in ISMRMRD raw data file.
 
@@ -23,19 +26,14 @@ class KTrajectoryIsmrmrd:
     .. [TRA] ISMRMRD trajectory https://ismrmrd.readthedocs.io/en/latest/mrd_raw_data.html#k-space-trajectory
     """
 
-    def __init__(self, normalize: bool = False) -> None:
-        """Initialize KTrajectoryIsmrmrd.
+    normalize: bool = False
+    """Normalize the trajectory to the encoding matrix.
 
-        The ISMRMRD specification deos not define a normalization for the trajectory. If the trajectory is not
-        normalized to the encoding_matrix, please set ``normalize=True`` `to enable normalization. Otherwise,
-        the trajectory is read in as-is.
+    The ISMRMRD specification does not define a normalization for the trajectory. If the trajectory is not normalized
+    to the encoding matrix, set to `True`. Otherwise, the trajectory is read in as-is.
+    """
 
-        Parameters
-        ----------
-        normalize
-            normalize the trajectory to the encoding matrix.
-        """
-        self.normalize = normalize
+    _mr2_save_to_group = Dataclass._mr2_save_to_group
 
     def __call__(self, acquisitions: Sequence[ismrmrd.Acquisition], encoding_matrix: SpatialDimension) -> KTrajectory:
         """Read out the trajectory from the ISMRMRD data file.

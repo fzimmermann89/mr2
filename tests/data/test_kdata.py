@@ -796,3 +796,17 @@ def test_KData_repr(consistently_shaped_kdata: KData) -> None:
 \s{5}patient_name: unknown""",
         actual_repr,
     )
+
+
+def test_KData_save_after_reading(ismrmrd_cart, tmp_path) -> None:
+    """Data read from an ISMRMRD file can be saved, but existing files are not overwritten."""
+    kdata = KData.from_file(ismrmrd_cart.filename, KTrajectoryCartesian())
+    kdata.save_as_mr2(tmp_path / 'kdata.mr2')
+    loaded = KData.from_file(tmp_path / 'kdata.mr2')
+    torch.testing.assert_close(loaded.data, kdata.data)
+    assert loaded.header.trajectory == KTrajectoryCartesian()
+
+    size = ismrmrd_cart.filename.stat().st_size
+    with pytest.raises(FileExistsError):
+        kdata.to_file(ismrmrd_cart.filename)
+    assert ismrmrd_cart.filename.stat().st_size == size

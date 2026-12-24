@@ -1,5 +1,6 @@
 """K-space trajectory from .seq file class."""
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import torch
@@ -10,22 +11,19 @@ from mr2.data.SpatialDimension import SpatialDimension
 from mr2.data.traj_calculators.KTrajectoryCalculator import KTrajectoryCalculator
 
 
+@dataclass
 class KTrajectoryPulseq(KTrajectoryCalculator):
     """Trajectory from .seq file."""
 
-    def __init__(self, seq_path: str | Path, repeat_detection_tolerance: float | None = 1e-3) -> None:
-        """Initialize KTrajectoryPulseq.
+    seq_path: str | Path
+    """Absolute path to .seq file."""
 
-        Parameters
-        ----------
-        seq_path
-            absolute path to .seq file
-        repeat_detection_tolerance
-            tolerance for repeat detection when creating KTrajectory
-        """
-        super().__init__()
-        self.seq_path = seq_path
-        self.repeat_detection_tolerance = repeat_detection_tolerance
+    repeat_detection_tolerance: float | None = 1e-3
+    """Tolerance for repeat detection when creating KTrajectory."""
+
+    def __post_init__(self) -> None:
+        """Convert the path to a string."""
+        self.seq_path = str(self.seq_path)
 
     def __call__(
         self,
