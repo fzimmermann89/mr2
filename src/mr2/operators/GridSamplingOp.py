@@ -2,7 +2,7 @@
 
 import warnings
 from collections.abc import Callable, Sequence
-from itertools import product
+from copy import copy
 from math import floor
 from typing import Literal, overload
 
@@ -12,6 +12,7 @@ from typing_extensions import Self, Unpack
 from mr2.data.SpatialDimension import SpatialDimension
 from mr2.operators.LinearOperator import LinearOperator
 from mr2.operators.Operator import Operator, Tin2
+from mr2.utils.reshape import unsqueeze_right
 from mr2.utils.typing import HasTensorData
 
 
@@ -239,10 +240,6 @@ class GridSamplingOp(LinearOperator):
 
         if not grid.is_floating_point():
             raise ValueError(f'Grid should be a real floating dtype, got {grid.dtype}')
-        # Interpolating grids can put boundary coordinates a few ULPs outside the range.
-        tolerance = 4 * torch.finfo(grid.dtype).eps
-        if grid.max() > 1.0 + tolerance or grid.min() < -1.0 - tolerance:
-            warnings.warn('Grid has values outside range [-1,1].', stacklevel=1)
 
         self.interpolation_mode = interpolation_mode
         self.padding_mode = padding_mode
@@ -274,7 +271,6 @@ class GridSamplingOp(LinearOperator):
             how the input of the forward is padded.
         align_corners
             if True, the corner pixels of the input and output tensors are aligned.
-            Generated grids are clipped to ``[-1, 1]`` to avoid invalid sampling coordinates.
         """
         match affine_matrix.shape[-2:]:
             case (2, 3):
@@ -295,8 +291,6 @@ class GridSamplingOp(LinearOperator):
             size=[int(affine_flatbatch.shape[0]), 1, *[int(axis_size) for axis_size in shape]],
             align_corners=align_corners,
         )
-        # Keep normalized coordinates in range during optimization line-search steps.
-        affine_grid = affine_grid.clamp(-1.0, 1.0)
         affine_grid = affine_grid.reshape(*(shape_batch or (1,)), *affine_grid.shape[1:])
         return cls(
             affine_grid[..., 2] if dim == 3 else None,
@@ -412,49 +406,19 @@ class GridSamplingOp(LinearOperator):
                 stacklevel=1,
             )
 
-        device = control_points_flatbatch.device
-        coordinate_axes = [torch.arange(size, device=device) for size in shape]
-        mesh = torch.meshgrid(*coordinate_axes, indexing='ij')
-
-        floor_indices_per_dim: list[torch.Tensor] = []
-        basis_weights_per_dim: list[torch.Tensor] = []
-
-        # spline basis calculation, see https://en.wikipedia.org/wiki/B-spline#Cubic_B-splines
-        for coordinate, spacing_axis, control_size in zip(
-            mesh, spacing, control_points_flatbatch.shape[2:], strict=True
-        ):
-            scaled_coordinate = (coordinate / spacing_axis + 1.0).clamp(1.0, float(control_size) - 2.0 - 1e-6)
-            floor_index = torch.floor(scaled_coordinate).to(torch.int64)
-            t = (scaled_coordinate - floor_index).clamp(0.0, 1.0 - 1e-6)
-            tt = t**2
-            ttt = tt * t
-            basis = (
-                torch.stack(
-                    (
-                        (1.0 - t) ** 3,  # == (-t**3+3*t**2-3*t+1)
-                        (3 * ttt - 6 * tt + 4),
-                        -3 * ttt + 3 * tt + 3 * t + 1,
-                        ttt,
-                    ),
-                    dim=-1,
-                )
-                / 6.0
+        # Separable spline evaluation, see https://en.wikipedia.org/wiki/B-spline#Cubic_B-splines
+        displacement = control_points_flatbatch
+        for size, spacing_axis, control_size in zip(shape, spacing, control_points_flatbatch.shape[2:], strict=True):
+            coordinate = torch.arange(size, device=displacement.device, dtype=displacement.dtype) / spacing_axis
+            coordinate = coordinate.clamp(max=control_size - 3)
+            interval = coordinate.long().clamp(max=control_size - 4)
+            t = coordinate - interval
+            weights = torch.stack(
+                ((1 - t) ** 3, 3 * t**3 - 6 * t**2 + 4, -3 * t**3 + 3 * t**2 + 3 * t + 1, t**3), dim=-1
             )
-            floor_indices_per_dim.append(floor_index - 1)
-            basis_weights_per_dim.append(basis)
-
-        displacement = control_points_flatbatch.new_zeros((control_points_flatbatch.shape[0], dim, *shape))
-        for basis_offset in product(range(4), repeat=dim):
-            contribution_weight = torch.ones(shape, device=device)
-            index_components: list[torch.Tensor] = []
-            for axis, offset in enumerate(basis_offset):
-                contribution_weight = contribution_weight * basis_weights_per_dim[axis][..., offset]
-                index_components.append(floor_indices_per_dim[axis] + offset)
-            displacement = (
-                displacement
-                + control_points_flatbatch[(slice(None), slice(None), *index_components)]  # type:ignore[index] # python 3.10 compatible...
-                * contribution_weight[None, None]
-            )
+            basis = weights.new_zeros(size, control_size)
+            basis.scatter_(1, interval[:, None] + torch.arange(4, device=basis.device), weights / 6)
+            displacement = torch.tensordot(displacement, basis, dims=([2], [1]))  # moves the axis to the end
 
         displacement = displacement.swapaxes(0, 1).unflatten(1, batch_dim)
         match dim:
@@ -501,6 +465,7 @@ class GridSamplingOp(LinearOperator):
         """Operator composition.
 
         For ``GridSamplingOp @ GridSamplingOp``, compose both grids into one sampling op.
+        With zero padding, points outside of the image stay outside.
         """
         if not isinstance(other, GridSamplingOp):
             return super().__matmul__(other)
@@ -514,6 +479,16 @@ class GridSamplingOp(LinearOperator):
         if self.padding_mode != other.padding_mode:
             raise ValueError('Cannot compose GridSamplingOp with different padding_mode.')
 
+        interpolate, outside = self, torch.zeros_like(self.grid)
+        if self.padding_mode == 'zeros':  # zero is the center of the image and not outside
+            interpolate = copy(self)
+            interpolate.padding_mode = 'border'
+            size = self.grid.new_tensor(self.input_shape.zyx[::-1][:dim])
+            voxel, edge = (2 / (size - 1), torch.ones_like(size)) if self.align_corners else (2 / size, 1 - 1 / size)
+            outside = self.grid - self.grid.clamp(-edge, edge)
+            # The signal decreases to zero within one voxel. All other points are moved far away.
+            outside = torch.where(outside.abs() < 0.999 * voxel, outside, 1e3 * outside.sign())
+
         if dim == dim_other:
             if self.input_shape.zyx[-dim:] != other.grid.shape[-dim - 1 : -1]:
                 raise ValueError(
@@ -521,8 +496,8 @@ class GridSamplingOp(LinearOperator):
                     f'got {other.grid.shape[-dim - 1 : -1]}.'
                 )
             # Move coordinate channels next to batch dims so we can sample the grid as an image.
-            (joint_grid_components,) = self(other.grid.movedim(-1, -dim - 1))
-            joint_grid = joint_grid_components.movedim(-dim - 1, -1)
+            (joint_grid_components,) = interpolate(other.grid.movedim(-1, -dim - 1))
+            joint_grid = joint_grid_components.movedim(-dim - 1, -1) + outside
             input_shape = other.input_shape
 
         elif dim == 3 and dim_other == 2:
@@ -536,8 +511,8 @@ class GridSamplingOp(LinearOperator):
             other_grid_components = other_grid_components.expand(
                 *other_grid_components.shape[:-3], int(self.input_shape.z), *other_grid_components.shape[-2:]
             )
-            (joint_xy_components,) = self(other_grid_components)
-            joint_xy_grid = joint_xy_components.movedim(-4, -1)
+            (joint_xy_components,) = interpolate(other_grid_components)
+            joint_xy_grid = joint_xy_components.movedim(-4, -1) + outside[..., :2]
             joint_grid = torch.stack((joint_xy_grid[..., 0], joint_xy_grid[..., 1], self.grid[..., 2]), dim=-1)
             input_shape = SpatialDimension(self.input_shape.z, other.input_shape.y, other.input_shape.x)
 
@@ -547,8 +522,8 @@ class GridSamplingOp(LinearOperator):
                     f'Cannot compose operators with mismatched shape: expected {self.input_shape.zyx[-2:]}, '
                     f'got {other.grid.shape[-3:-1]}.'
                 )
-            (joint_grid_components,) = self(other.grid.movedim(-1, -4))
-            joint_grid = joint_grid_components.movedim(-4, -1)
+            (joint_grid_components,) = interpolate(other.grid.movedim(-1, -4))
+            joint_grid = joint_grid_components.movedim(-4, -1) + torch.nn.functional.pad(outside.unsqueeze(-4), (0, 1))
             input_shape = other.input_shape
 
         else:
@@ -596,58 +571,30 @@ class GridSamplingOp(LinearOperator):
             mode used for interpolation. bilinear is trilinear in 3D, bicubic is only supported in 2D.
         padding_mode
             how the input of the forward is padded.
-
-        Notes
-        -----
-        Generated normalized grids are clipped to ``[-1, 1]``.
         """
-        if displacement_z is not None:  # 3D
-            if displacement_x.ndim < 4 or displacement_y.ndim < 4 or displacement_z.ndim < 4:
-                raise ValueError(
-                    'For a 3D displacement, displacement should have at least 4 dimensions: batch z y x. ',
-                    f'Got shape {displacement_x.shape}.',
-                )
-            try:
-                *_, n_z, n_y, n_x = torch.broadcast_shapes(
-                    displacement_z.shape, displacement_y.shape, displacement_x.shape
-                )
-            except RuntimeError:
-                raise ValueError(
-                    'Displacement dimensions are not broadcastable. '
-                    f'Got shapes {displacement_z.shape}, {displacement_y.shape}, {displacement_x.shape}.'
-                ) from None
-            grid_z, grid_y, grid_x = torch.meshgrid(
-                torch.linspace(-1, 1, n_z),
-                torch.linspace(-1, 1, n_y),
-                torch.linspace(-1, 1, n_x),
-                indexing='ij',
+        displacements = [d for d in (displacement_z, displacement_y, displacement_x) if d is not None]
+        dim = len(displacements)
+        shapes = ', '.join(str(tuple(d.shape)) for d in displacements)
+        if any(d.ndim < dim + 1 for d in displacements):
+            raise ValueError(
+                f'For a {dim}D displacement, the displacement should have at least {dim + 1} dimensions. '
+                f'Got shapes {shapes}.'
             )
-            scale_z = 0.0 if n_z == 1 else 2 / (n_z - 1)
-            scale_y = 0.0 if n_y == 1 else 2 / (n_y - 1)
-            scale_x = 0.0 if n_x == 1 else 2 / (n_x - 1)
-            grid_z = (grid_z.to(displacement_z) + displacement_z * scale_z).clamp(-1.0, 1.0)
-            grid_y = (grid_y.to(displacement_y) + displacement_y * scale_y).clamp(-1.0, 1.0)
-            grid_x = (grid_x.to(displacement_x) + displacement_x * scale_x).clamp(-1.0, 1.0)
-        else:  # 2D
-            if displacement_x.ndim < 3 or displacement_y.ndim < 3:
-                raise ValueError(
-                    'For a 2D displacement, displacement should have at least 3 dimensions: batch y x. ',
-                    f'Got shape {displacement_x.shape} and {displacement_y.shape}.',
-                )
-            try:
-                *_, n_y, n_x = torch.broadcast_shapes(displacement_y.shape, displacement_x.shape)
-            except RuntimeError:
-                raise ValueError(
-                    'Displacement dimensions are not broadcastable. '
-                    f'Got shapes {displacement_y.shape}, {displacement_x.shape}.'
-                ) from None
-            grid_y, grid_x = torch.meshgrid(torch.linspace(-1, 1, n_y), torch.linspace(-1, 1, n_x), indexing='ij')
-            scale_y = 0.0 if n_y == 1 else 2 / (n_y - 1)
-            scale_x = 0.0 if n_x == 1 else 2 / (n_x - 1)
-            grid_y = (grid_y.to(displacement_y) + displacement_y * scale_y).clamp(-1.0, 1.0)
-            grid_x = (grid_x.to(displacement_x) + displacement_x * scale_x).clamp(-1.0, 1.0)
-            grid_z = None
-        return cls(grid_z, grid_y, grid_x, None, interpolation_mode, padding_mode, align_corners=True)
+        try:
+            displacements = list(torch.broadcast_tensors(*displacements))
+        except RuntimeError:
+            raise ValueError(f'Displacement dimensions are not broadcastable. Got shapes {shapes}.') from None
+
+        grid = []
+        for i, displacement in enumerate(displacements):
+            size = displacement.shape[i - dim]
+            identity = torch.linspace(-1, 1, size, device=displacement.device, dtype=displacement.dtype)
+            scale = 0.0 if size == 1 else 2 / (size - 1)
+            grid.append(unsqueeze_right(identity, dim - i - 1) + displacement * scale)
+        *grid_z, grid_y, grid_x = grid
+        return cls(
+            grid_z[0] if grid_z else None, grid_y, grid_x, None, interpolation_mode, padding_mode, align_corners=True
+        )
 
     @classmethod
     def from_stationary_velocity(
@@ -681,18 +628,18 @@ class GridSamplingOp(LinearOperator):
         if squaring_steps < 0:
             raise ValueError(f'squaring_steps must be non-negative, got {squaring_steps}.')
 
-        scaling = float(2**squaring_steps)
-        transform = cls.from_displacement(
-            None if velocity_z is None else velocity_z / scaling,
-            velocity_y / scaling,
-            velocity_x / scaling,
-            interpolation_mode=interpolation_mode,
-            padding_mode=padding_mode,
-        )
-        for _ in range(squaring_steps):
-            transform = transform @ transform
+        velocity = [v for v in (velocity_z, velocity_y, velocity_x) if v is not None]
+        dim = len(velocity)
+        displacement = torch.stack(torch.broadcast_tensors(*velocity), -dim - 1) / 2**squaring_steps
 
-        return transform
+        for _ in range(squaring_steps):
+            *z, y, x = displacement.unbind(-dim - 1)
+            # The displacement is extrapolated as constant
+            transform = cls.from_displacement(z[0] if z else None, y, x, interpolation_mode, 'border')
+            displacement = displacement + transform(displacement)[0]
+
+        *z, y, x = displacement.unbind(-dim - 1)
+        return cls.from_displacement(z[0] if z else None, y, x, interpolation_mode, padding_mode)
 
     def __reshape_wrapper(
         self, x: torch.Tensor, inner: Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
@@ -761,31 +708,13 @@ class GridSamplingOp(LinearOperator):
             Displacement with shape ``(*batch, dim, *spatial)`` where ``dim`` is 2 or 3.
         """
         dim = self.grid.shape[-1]
-        spatial_shape = self.grid.shape[-dim - 1 : -1]
-
-        base_coordinates = [
-            torch.linspace(-1, 1, n, device=self.grid.device, dtype=self.grid.dtype) for n in spatial_shape
-        ]
-        base_grid = torch.meshgrid(*base_coordinates, indexing='ij')
-
-        scales = [0.0 if n == 1 else (n - 1) / 2 for n in spatial_shape]
-        if dim == 3:
-            return torch.stack(
-                (
-                    (self.grid[..., 2] - base_grid[0]) * scales[0],
-                    (self.grid[..., 1] - base_grid[1]) * scales[1],
-                    (self.grid[..., 0] - base_grid[2]) * scales[2],
-                ),
-                dim=-4,
-            )
-
-        return torch.stack(
-            (
-                (self.grid[..., 1] - base_grid[0]) * scales[0],
-                (self.grid[..., 0] - base_grid[1]) * scales[1],
-            ),
-            dim=-3,
-        )
+        displacement = []
+        for i, grid in enumerate(reversed(self.grid.unbind(-1))):  # x, y, z -> z, y, x
+            size = grid.shape[i - dim]
+            voxel = torch.arange(size, device=grid.device, dtype=grid.dtype) - (size - 1) / 2
+            scale = (size - 1) / 2 if self.align_corners else size / 2
+            displacement.append(grid * scale - unsqueeze_right(voxel, dim - i - 1))
+        return torch.stack(displacement, dim=-dim - 1)
 
     def __call__(self, x: torch.Tensor | HasTensorData) -> tuple[torch.Tensor]:
         """Apply the GridSampling operator.
