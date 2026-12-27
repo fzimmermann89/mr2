@@ -35,7 +35,7 @@ def cg(
     initial_value: tuple[torch.Tensor] | torch.Tensor | None = None,
     preconditioner_inverse: OperatorLikeCallable | None = None,
     max_iterations: int = 128,
-    tolerance: float = 1e-4,
+    tolerance: float | None = 1e-4,
     callback: Callable[[CGStatus], bool | None] | None = None,
 ) -> tuple[torch.Tensor]: ...
 
@@ -48,7 +48,7 @@ def cg(
     initial_value: Sequence[torch.Tensor] | None = None,
     preconditioner_inverse: OperatorMatrixLikeCallable | None = None,
     max_iterations: int = 128,
-    tolerance: float = 1e-4,
+    tolerance: float | None = 1e-4,
     callback: Callable[[CGStatus], bool | None] | None = None,
 ) -> tuple[torch.Tensor, ...]: ...
 
@@ -64,7 +64,7 @@ def cg(
     | OperatorLikeCallable
     | None = None,
     max_iterations: int = 128,
-    tolerance: float = 1e-4,
+    tolerance: float | None = 1e-4,
     callback: Callable[[CGStatus], bool | None] | None = None,
 ) -> tuple[torch.Tensor, ...] | tuple[torch.Tensor]:
     r"""(Preconditioned) Conjugate Gradient for solving :math:`Hx=b`.
@@ -111,9 +111,10 @@ def cg(
         Maximum number of iterations.
     tolerance
         Tolerance for the L2 norm of the residual :math:`\|r_k\|_2`. The iterations also stop if the residual only
-        consists of rounding errors.
+        consists of rounding errors. Set this to `None` to run a fixed number of iterations
+        without reading device scalars. Once converged or if the curvature vanishes, the solution stays fixed.
     callback
-        Function called at each iteration. See `CGStatus`.
+        Called each iteration, even after convergence in fixed mode. Return `False` to stop. See `CGStatus`.
 
     Returns
     -------
@@ -142,27 +143,45 @@ def cg(
     conjugate = direction
 
     # Continuing after the residual has reached the rounding errors would amplify them.
-    initial_norm = max(dot(v, v).real.sqrt().item() for v in (right_hand_side_, residual))
     eps = max(torch.finfo(v.dtype).eps for v in (*right_hand_side_, *residual))
-    tolerance = max(tolerance, 4 * eps * initial_norm)
+    residual_dot_residual = dot(residual, residual).real
+    initial_norm = residual_dot_residual.sqrt()
+    if initial_value is not None:
+        initial_norm = torch.maximum(initial_norm, dot(right_hand_side_, right_hand_side_).real.sqrt())
+    threshold = 4 * eps * initial_norm
+    if tolerance is not None:
+        tolerance = max(tolerance, threshold.item())
 
     # dummy value. new value will be set in loop before first usage
     direction_dot_residual_old: torch.Tensor | None = None
 
     for iteration in range(max_iterations):
-        residual_dot_residual = dot(residual, residual).real
+        if iteration:
+            residual_dot_residual = dot(residual, residual).real
 
-        if residual_dot_residual.sqrt() <= tolerance:  # are we done?
+        if tolerance is not None and residual_dot_residual.sqrt() <= tolerance:
             break
 
         direction_dot_residual = (
             residual_dot_residual if preconditioner_inverse is None else dot(residual, direction).real
         )
+        if tolerance is None:
+            active = residual_dot_residual.sqrt() > threshold
+            if direction_dot_residual_old is not None:
+                active = active & (direction_dot_residual_old != 0)
+                direction_dot_residual_old = torch.where(active, direction_dot_residual_old, 1)
+            direction_dot_residual = torch.where(active, direction_dot_residual, 0)
         if direction_dot_residual_old is not None:  # not first iteration
             beta = direction_dot_residual / direction_dot_residual_old
             conjugate = tuple(d + beta * con for d, con in zip(direction, conjugate, strict=True))
         operator_conjugate = operator(*conjugate)
-        alpha = direction_dot_residual / dot(conjugate, operator_conjugate).real
+        curvature = dot(conjugate, operator_conjugate).real
+        if tolerance is None:
+            # Mask before division so that backward never differentiates through 0/0.
+            breakdown = curvature == 0
+            direction_dot_residual = torch.where(breakdown, 0, direction_dot_residual)
+            curvature = torch.where(breakdown, 1, curvature)
+        alpha = direction_dot_residual / curvature
         solution = tuple(sol + alpha * con for sol, con in zip(solution, conjugate, strict=True))
         residual = tuple(res - alpha * op_con for res, op_con in zip(residual, operator_conjugate, strict=True))
         direction = residual if preconditioner_inverse is None else preconditioner_inverse(*residual)

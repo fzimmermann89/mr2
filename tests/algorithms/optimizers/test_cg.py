@@ -288,3 +288,58 @@ def test_cuda(
     result = algorithm(operator, right_hand_side, initial_value=initial_value, tolerance=1e-6, max_iterations=1000)
     assert all(x.is_cuda for x in result)
     torch.testing.assert_close(result, solution, rtol=5e-3, atol=5e-3)
+
+
+def test_cg_fixed_vmap() -> None:
+    """Independent solves can converge at different iterations and have finite gradients."""
+    rhs = torch.tensor([[0.0, 0.0], [1.0, 0.0], [2.0, 3.0]], requires_grad=True)
+    diagonal = torch.tensor([1.0, 2.0])
+
+    def solve(b: torch.Tensor) -> torch.Tensor:
+        return cg(lambda x: (diagonal * x,), b, tolerance=None, max_iterations=5)[0]
+
+    result = torch.vmap(solve)(rhs)
+    torch.testing.assert_close(result, rhs / diagonal)
+    (grad,) = torch.autograd.grad(result.sum(), rhs)
+    assert grad.isfinite().all()
+    torch.testing.assert_close(grad[-1], 1 / diagonal)
+
+
+def test_cg_fixed_breakdown() -> None:
+    """A zero curvature leaves the last iterate unchanged."""
+    rhs = torch.ones(3, requires_grad=True)
+    initial = torch.ones_like(rhs, requires_grad=True)
+    (result,) = cg(lambda x: (0 * x,), rhs, initial_value=initial, tolerance=None, max_iterations=3)
+    torch.testing.assert_close(result, initial)
+    (grad,) = torch.autograd.grad(result.sum(), initial)
+    torch.testing.assert_close(grad, torch.ones_like(initial))
+
+
+def test_cg_zero_tolerance_callback() -> None:
+    """A callback still sees only the steps up to convergence."""
+    steps = []
+    cg(lambda x: (x,), torch.ones(3), tolerance=0, callback=lambda status: steps.append(status.iteration_number))
+    assert steps == [0]
+
+
+def test_cg_fixed_preconditioned() -> None:
+    """Fixed iterations respect the rounding cutoff and keep a nearly exact initial guess."""
+    rhs = torch.tensor([1.0, 2.0], dtype=torch.complex64)
+    diagonal = torch.tensor([2.0, 3.0])
+    steps = []
+
+    def op(x: torch.Tensor) -> tuple[torch.Tensor]:
+        return (diagonal * x,)
+
+    initial = rhs / diagonal + 1e-7
+    (result,) = cg(
+        op,
+        rhs,
+        initial_value=initial,
+        preconditioner_inverse=lambda r: (r / diagonal,),
+        max_iterations=4,
+        tolerance=None,
+        callback=lambda status: steps.append(status.iteration_number),
+    )
+    torch.testing.assert_close(result, initial, rtol=0, atol=0)
+    assert steps == list(range(4))
