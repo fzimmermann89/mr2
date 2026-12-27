@@ -31,8 +31,8 @@ def reduce_repeat(tensor: torch.Tensor, tol: float = 1e-6, dim: Sequence[int] | 
         if dim is not None and d not in dim:
             # not in the list of dimensions to reduce
             return False
-        if tensor.stride(d) == 0:
-            # broadcasted dimension
+        if tensor.size(d) == 1 or tensor.stride(d) == 0:
+            # Singleton and broadcast dimensions need no data-dependent check.
             return True
         if tol >= 0 and tensor.dtype == torch.bool:
             # either all true or all false

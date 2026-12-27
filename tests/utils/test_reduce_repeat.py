@@ -5,6 +5,13 @@ import torch
 from mr2.utils import RandomGenerator, reduce_repeat
 
 
+def test_reduce_repeat_singleton_without_data() -> None:
+    """Singleton dimensions can be handled without reading tensor values."""
+    tensor = torch.empty((1, 4, 1), device='meta')
+    result = reduce_repeat(tensor, dim=(0, -1))
+    assert result.shape == tensor.shape
+
+
 @pytest.mark.parametrize('dtype', [torch.float32, torch.complex64], ids=['float32', 'complex64'])
 def test_reduce_repeat_expanded(dtype: torch.dtype) -> None:
     """Test reduction of broadcasted dimensions."""
