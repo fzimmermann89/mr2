@@ -34,6 +34,9 @@ def reduce_repeat(tensor: torch.Tensor, tol: float = 1e-6, dim: Sequence[int] | 
         if tensor.size(d) == 1 or tensor.stride(d) == 0:
             # Singleton and broadcast dimensions need no data-dependent check.
             return True
+        if not tensor.is_floating_point() and 0 <= tol < 1 and tensor.size(d):
+            # Integer values must match exactly. Subtracting extrema can overflow.
+            return torch.equal(tensor, tensor.narrow(d, 0, 1).expand_as(tensor))
         if tol >= 0 and tensor.dtype == torch.bool:
             # either all true or all false
             return bool((tensor.all(dim=d) | ~tensor.any(dim=d)).all())
