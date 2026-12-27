@@ -132,11 +132,17 @@ class FastFourierOp(LinearOperator):
             Prefer calling the instance of the FastFourierOp operator as ``operator(x)`` over
             directly calling this method. See this PyTorch `discussion <https://discuss.pytorch.org/t/is-model-forward-x-the-same-as-model-call-x/33460/3>`_.
         """
-        y = torch.fft.fftshift(
-            torch.fft.fftn(torch.fft.ifftshift(*self._pad_op(x), dim=self._dim), dim=self._dim, norm='ortho'),
-            dim=self._dim,
-        )
-        return (y,)
+        (padded,) = self._pad_op(x)
+        return (self._centered_fft(padded, inverse=False),)
+
+    def _centered_fft(self, x: torch.Tensor, *, inverse: bool) -> torch.Tensor:
+        """Skip full-tensor rolls for length-one axes on the encoded grid."""
+        shift_dims = tuple(d for d in self._dim if x.shape[d] != 1)
+        transform = torch.fft.ifftn if inverse else torch.fft.fftn
+        if not shift_dims:
+            return transform(x, dim=self._dim, norm='ortho')
+        y = transform(torch.fft.ifftshift(x, dim=shift_dims), dim=self._dim, norm='ortho')
+        return torch.fft.fftshift(y, dim=shift_dims)
 
     def adjoint(self, y: torch.Tensor) -> tuple[torch.Tensor,]:
         """Apply Inverse Fast Fourier Transform (IFFT) from k-space to image space.
@@ -150,13 +156,7 @@ class FastFourierOp(LinearOperator):
         -------
             IFFT of `y`
         """
-        # FFT
-        return self._pad_op.adjoint(
-            torch.fft.fftshift(
-                torch.fft.ifftn(torch.fft.ifftshift(y, dim=self._dim), dim=self._dim, norm='ortho'),
-                dim=self._dim,
-            ),
-        )
+        return self._pad_op.adjoint(self._centered_fft(y, inverse=True))
 
     def __repr__(self) -> str:
         """Representation method for FastFourierOperator."""

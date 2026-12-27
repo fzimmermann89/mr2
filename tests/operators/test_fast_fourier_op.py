@@ -212,3 +212,26 @@ def test_fast_fourier_op_cuda() -> None:
     operator.cpu()
     (y,) = operator(x)
     assert y.is_cpu
+
+
+@pytest.mark.parametrize('device', ['cpu', pytest.param('cuda', marks=pytest.mark.cuda)])
+@pytest.mark.parametrize('shape', [(1, 5, 6), (7, 1, 5), (1, 1, 1)])
+def test_fft_singleton_axes(shape: tuple[int, int, int], device: str) -> None:
+    """Centering leaves singleton transform axes and the batch axis unchanged."""
+    x = torch.randn(3, *shape, device=device, dtype=torch.complex64)
+    dims = (-3, -2, -1)
+    op = FastFourierOp(dim=dims)
+    expected = torch.fft.fftn(torch.fft.ifftshift(x, dim=dims), dim=dims, norm='ortho')
+    expected = torch.fft.fftshift(expected, dim=dims)
+    torch.testing.assert_close(op(x)[0], expected)
+    torch.testing.assert_close(op.H(expected)[0], x)
+
+
+def test_fft_singleton_before_padding() -> None:
+    """A singleton padded to a longer axis must still be shifted."""
+    x = torch.randn(1, 5, dtype=torch.complex64)
+    op = FastFourierOp(dim=(-2, -1), recon_matrix=(1, 5), encoding_matrix=(3, 5))
+    padded = torch.nn.functional.pad(x, (0, 0, 1, 1))
+    expected = FastFourierOp(dim=(-2, -1))(padded)[0]
+    torch.testing.assert_close(op(x)[0], expected)
+    torch.testing.assert_close(op.H(expected)[0], x)
