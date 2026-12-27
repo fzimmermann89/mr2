@@ -60,7 +60,7 @@ class NonUniformFastFourierOp(LinearOperator, adjoint_as_backward=True):
             The k-space trajectories where the frequencies are sampled.
         oversampling
             Oversampling used for interpolation in non-uniform FFTs.
-            On GPU, 2.0 uses an optimized kernel, any value > 1.0 will work.
+            On CUDA, 2.0 uses an optimized kernel, any value > 1.0 will work.
             On CPU, there are kernels for 2.0 and 1.25. The latter saves memory. Set to 0.0 for automatic selection.
         """
         super().__init__()
@@ -228,8 +228,6 @@ class NonUniformFastFourierOp(LinearOperator, adjoint_as_backward=True):
         if len(self._direction_zyx):
             if x.device.type == 'cpu' and self.oversampling not in (0.0, 1.25, 2.0):
                 raise ValueError('Only oversampling 1.25 and 2.0 are supported on CPU')
-            elif x.device.type not in ('cuda', 'cpu'):
-                raise ValueError('Only CPU and CUDA are supported')
             if not x.is_complex():
                 x = x.to(x.dtype.to_complex())
             # We rearrange x into (sep_dims, joint_dims, nufft_directions)
@@ -273,8 +271,6 @@ class NonUniformFastFourierOp(LinearOperator, adjoint_as_backward=True):
         if len(self._direction_zyx):
             if x.device.type == 'cpu' and self.oversampling not in (0.0, 1.25, 2.0):
                 raise ValueError('Only oversampling 1.25 and 2.0 are supported on CPU')
-            elif x.device.type not in ('cuda', 'cpu'):
-                raise ValueError('Only CPU and CUDA are supported')
             if not x.is_complex():
                 x = x.to(x.dtype.to_complex())
             # We rearrange x into (sep_dims, joint_dims, nufft_directions)

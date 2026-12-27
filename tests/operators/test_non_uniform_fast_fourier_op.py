@@ -49,6 +49,23 @@ def create_time_varying_2d_nufft_op(
     )
 
 
+def test_nufft_delegates_device_support(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A backend can support additional devices for both Fourier directions."""
+    from importlib import import_module
+
+    module = import_module('mr2.operators.NonUniformFastFourierOp')
+    op = create_time_varying_2d_nufft_op(n_timepoints=1, image_shape=(4, 4))
+    x = torch.empty(1, 1, 1, 4, 4, dtype=torch.complex64, device='meta')
+    monkeypatch.setattr(module, 'finufft_type2', lambda _points, data, **_kwargs: data.flatten(-2))
+    monkeypatch.setattr(
+        module, 'finufft_type1', lambda _points, data, output_shape, **_kwargs: data.unflatten(-1, output_shape)
+    )
+    (samples,) = op(x)
+    (image,) = op.adjoint(samples)
+    assert image.device == x.device
+    assert image.shape == x.shape
+
+
 def test_non_uniform_fast_fourier_op_real_input() -> None:
     """Real inputs give the same result as explicitly promoted complex inputs."""
     rng = RandomGenerator(seed=0)
