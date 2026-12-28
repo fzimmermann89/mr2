@@ -9,7 +9,6 @@ from typing import Literal
 
 import numpy as np
 import torch
-from einops import repeat
 
 from mr2.utils.reshape import normalize_indices
 
@@ -62,26 +61,21 @@ def filter_separable(
     x = x.to(target_dtype)
 
     for kernel, d in zip(kernels, dim, strict=False):
+        if kernel.ndim != 1:
+            raise ValueError('Expected a one-dimensional filter kernel.')
         kernel = kernel.to(device=x.device, dtype=target_dtype)
-        # moveaxis is not implemented for batched tensors, so vmap would fail.
-        # thus we use permute.
-        idx = list(range(x.ndim))
-        # swapping the last axis and the axis to filter over
-        idx[d], idx[-1] = idx[-1], idx[d]
-        x = x.permute(idx)
-        # flatten first to allow for circular, replicate and reflection padding for arbitrary tensor size
-        x_flat = x.flatten(end_dim=-2)
+        # Treat each line along the filtered axis as a single-channel signal.
+        if d != x.ndim - 1:
+            x = x.transpose(d, -1)
+        x_flat = x.reshape(-1, 1, x.shape[-1])
         if padding_conv == 'valid' and pad_mode != 'none':
             left_pad = (len(kernel) - 1) // 2
             right_pad = (len(kernel) - 1) - left_pad
             x_flat = torch.nn.functional.pad(x_flat, pad=(left_pad, right_pad), mode=pad_mode, value=pad_value)
-        x = torch.nn.functional.conv1d(
-            repeat(x_flat, 'batch x -> batch channels x', channels=1),
-            repeat(kernel, 'x -> batch channels x', batch=1, channels=1),
-            padding=padding_conv,
-        ).reshape(*x.shape[:-1], -1)
-        # for a single permutation, this undoes the permutation
-        x = x.permute(idx)
+        filtered = torch.nn.functional.conv1d(x_flat, kernel.reshape(1, 1, -1), padding=padding_conv)
+        x = filtered.reshape(*x.shape[:-1], -1)
+        if d != x.ndim - 1:
+            x = x.transpose(d, -1)
     return x
 
 

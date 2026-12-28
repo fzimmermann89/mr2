@@ -61,6 +61,16 @@ def test_filter_separable_dtype(filter_dtype, data_dtype):
     assert result[0, 10] == 44
 
 
+def test_filter_separable_vmap():
+    """Filter independent one-dimensional signals, including a non-contiguous batch."""
+    signals = torch.arange(24, dtype=torch.float32).reshape(8, 3).T
+    kernel = torch.tensor([-1.0, 0.0, 1.0])
+    result = torch.vmap(lambda x: filter_separable(x, (kernel,), dim=(0,), pad_mode='none'))(signals)
+    expected = signals[:, 2:] - signals[:, :-2]
+    torch.testing.assert_close(result, expected)
+    torch.testing.assert_close(filter_separable(signals.T, (kernel,), dim=(0,), pad_mode='none'), expected.T)
+
+
 def test_gaussian_filter_int_axis(data):
     """Test Gaussian filter."""
     result = gaussian_filter(data, 0.5, -1)
