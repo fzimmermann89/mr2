@@ -96,6 +96,8 @@ def test_indexer_integer_tensors() -> None:
     tensor = torch.arange(512).reshape(2, 256)
     indexer = Indexer(tensor.shape, (torch.tensor(1),))
     torch.testing.assert_close(indexer(tensor), tensor[1:])
+    indexer = Indexer(tensor.shape, (torch.tensor(-1), torch.tensor(2)))
+    torch.testing.assert_close(indexer(tensor), tensor[1:, 2:3])
     for dtype in (torch.int8, torch.uint16):
         index = (slice(None), torch.tensor([2], dtype=dtype))
         torch.testing.assert_close(Indexer(tensor.shape, index)(tensor), tensor[:, 2:3])

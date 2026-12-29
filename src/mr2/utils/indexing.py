@@ -232,14 +232,18 @@ class Indexer:
                 unsigned = idx.dtype in (torch.uint16, torch.uint32, torch.uint64)
                 idx = idx.long()
                 lower = 0 if unsigned else -broadcast_shape[shape_position]
-                if idx.ndim == 0:
-                    idx = idx.unsqueeze(0)
                 if (idx >= broadcast_shape[shape_position]).any() or (idx < lower).any():
                     raise IndexError(
                         'Index out of bounds. '
                         f'Got values in the interval [{idx.min()}, {idx.max() + 1}) for axis {shape_position} '
                         f'with shape {broadcast_shape[shape_position]}'
                     )
+                if idx.ndim == 0:
+                    # same as an integer
+                    normal_index.append(slice(int(idx), int(idx) + 1 or None))
+                    fancy_index.append(slice(None))
+                    shape_position += 1
+                    continue
                 if vectorized_shape is not None and vectorized_shape != idx.shape:
                     raise IndexError(
                         f'All vectorized indices must have the same shape. Got {idx.shape} and {vectorized_shape}'

@@ -715,20 +715,20 @@ class KData(Dataclass):
                 )
         return super().squeeze(dim)
 
-    def to_file(self, filename: str | PathLike[str]) -> None:
+    def to_file(self, filename: FileOrPath) -> None:
         """Save KData as ISMRMRD dataset to file.
 
         Parameters
         ----------
         filename
-            path to the ISMRMRD file
+            path to the ISMRMRD file or file object
 
         Raises
         ------
         `FileExistsError`
             If the file already exists. ISMRMRD would append to the existing data.
         """
-        if Path(filename).exists():
+        if isinstance(filename, str | PathLike) and Path(filename).exists():
             raise FileExistsError(f'{filename} already exists.')
         header = self.header.to_ismrmrd()
         header.acquisitionSystemInformation.receiverChannels = self.shape[-4]
@@ -756,7 +756,7 @@ class KData(Dataclass):
         data = flattened.data.broadcast_to(n_acquisitions, n_coils, 1, 1, n_k0)
         if self.header.vendor.lower() == 'siemens':
             data = data.conj()  # Siemens assumes a fft to go from k-space to image space
-        data = torch.view_as_real(data.resolve_conj())
+        data = torch.view_as_real(data.to(torch.complex64).resolve_conj())
         data = rearrange(data, 'acquisitions coils 1 1 k0 real -> acquisitions (coils k0 real)')
         traj = flattened.traj.as_tensor(-1).flip(-1)  # zyx -> xyz
         traj = traj.broadcast_to(n_acquisitions, 1, 1, 1, n_k0, 3).flatten(1)
@@ -770,7 +770,7 @@ class KData(Dataclass):
         head['active_channels'] = head['available_channels'] = n_coils
         head['trajectory_dimensions'] = 3
         # The data and trajectory of each acquisition have a variable length in the ISMRMRD format.
-        acquisitions['data'][:] = list(data.float().numpy(force=True))
+        acquisitions['data'][:] = list(data.numpy(force=True))
         acquisitions['traj'][:] = list(traj.float().numpy(force=True))
         head['center_sample'] = np.abs(traj[:, ::3].numpy(force=True)).argmin(-1)
 

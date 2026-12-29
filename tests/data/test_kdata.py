@@ -1,5 +1,6 @@
 """Tests for the KData class."""
 
+import io
 import re
 import shutil
 from collections.abc import Sequence
@@ -761,6 +762,15 @@ def test_KData_to_file_constant_data(ismrmrd_cart, tmp_path, vendor: str) -> Non
     kdata.to_file(tmp_path / 'constant.h5')
     actual = KData.from_file(tmp_path / 'constant.h5', DummyTrajectory())
     torch.testing.assert_close(actual.data.broadcast_to(expected.shape), expected)
+
+
+def test_KData_to_file_real_data(ismrmrd_cart) -> None:
+    """Real-valued data is written to a file object."""
+    kdata = KData.from_file(ismrmrd_cart.filename, DummyTrajectory())
+    expected = kdata.data.real
+    file = io.BytesIO()
+    KData(header=kdata.header, data=expected, traj=kdata.traj).to_file(file)
+    torch.testing.assert_close(KData.from_file(file, DummyTrajectory()).data, expected.to(torch.complex64))
 
 
 def test_KData_repr(consistently_shaped_kdata: KData) -> None:
