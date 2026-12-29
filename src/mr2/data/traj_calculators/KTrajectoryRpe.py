@@ -1,5 +1,7 @@
 """Radial phase encoding (RPE) trajectory class."""
 
+from dataclasses import dataclass
+
 import torch
 
 from mr2.data.KTrajectory import KTrajectory
@@ -7,6 +9,7 @@ from mr2.data.traj_calculators.KTrajectoryCalculator import KTrajectoryCalculato
 from mr2.utils.reshape import unsqueeze_tensors_left
 
 
+@dataclass
 class KTrajectoryRpe(KTrajectoryCalculator):
     """Radial phase encoding trajectory.
 
@@ -22,21 +25,18 @@ class KTrajectoryRpe(KTrajectoryCalculator):
         in simultaneous PET-MR. Medical Physics 41(8) https://doi.org/10.1118/1.4890095
     """
 
-    def __init__(self, angle: float, shift_between_rpe_lines: tuple | torch.Tensor = (0, 0.5, 0.25, 0.75)) -> None:
-        """Initialize KTrajectoryRpe.
+    angle: float
+    """Angle in rad between two radial phase encoding lines."""
 
-        Parameters
-        ----------
-        angle
-            angle in rad between two radial phase encoding lines
-        shift_between_rpe_lines
-            shift between radial phase encoding lines along the radial direction.
-            See _apply_shifts_between_rpe_lines() for more details
-        """
-        super().__init__()
+    shift_between_rpe_lines: tuple | torch.Tensor = (0, 0.5, 0.25, 0.75)
+    """Shift between radial phase encoding lines along the radial direction.
 
-        self.angle: float = angle
-        self.shift_between_rpe_lines: torch.Tensor = torch.as_tensor(shift_between_rpe_lines)
+    See _apply_shifts_between_rpe_lines() for more details.
+    """
+
+    def __post_init__(self) -> None:
+        """Convert the shifts to a tuple."""
+        self.shift_between_rpe_lines = tuple(torch.as_tensor(self.shift_between_rpe_lines).tolist())
 
     def _apply_shifts_between_rpe_lines(self, radial: torch.Tensor, idx: torch.Tensor) -> torch.Tensor:
         """Shift radial phase encoding lines relative to each other.

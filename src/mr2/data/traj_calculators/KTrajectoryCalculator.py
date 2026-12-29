@@ -1,16 +1,25 @@
 """K-space trajectory base class."""
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
+import h5py
 import torch
 from einops import repeat
 
+from mr2.data.Dataclass import Dataclass
 from mr2.data.KTrajectory import KTrajectory
 from mr2.data.SpatialDimension import SpatialDimension
 
 
 class KTrajectoryCalculator(ABC):
     """Base class for k-space trajectories."""
+
+    def _mr2_save_to_group(self, group: h5py.Group) -> None:
+        """Save to HDF5 group."""
+        if not type(self).__module__.startswith('mr2.'):
+            raise TypeError('Only trajectory calculators of mr2 can be saved. Set `header.trajectory` to None.')
+        Dataclass._mr2_save_to_group(self, group)  # type: ignore[arg-type]
 
     @abstractmethod
     def __call__(
@@ -95,6 +104,7 @@ class KTrajectoryCalculator(ABC):
         return f'{type(self).__name__}()'
 
 
+@dataclass
 class DummyTrajectory(KTrajectoryCalculator):
     """Simple Dummy trajectory that returns zeros.
 

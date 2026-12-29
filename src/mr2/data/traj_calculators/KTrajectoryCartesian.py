@@ -1,6 +1,7 @@
 """Cartesian trajectory class."""
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import torch
 
@@ -11,6 +12,7 @@ from mr2.utils import RandomGenerator
 from mr2.utils.reshape import unsqueeze_tensors_left
 
 
+@dataclass
 class KTrajectoryCartesian(KTrajectoryCalculator):
     """Cartesian trajectory."""
 
@@ -278,9 +280,7 @@ class KTrajectoryCartesian(KTrajectoryCalculator):
         if not 0 <= n_center <= n_k1:
             raise ValueError(f'n_center must be in [0, {n_k1}], got {n_center}.')
 
-        low = -n_k1 // 2
-        high = n_k1 // 2
-        uniform_lines = torch.arange(low, high, acceleration)
+        uniform_lines = torch.arange(-(n_k1 // 2), n_k1 - n_k1 // 2, acceleration)
         center_lines = torch.arange(-(n_center // 2), n_center - (n_center // 2))
         k1_idx = torch.cat([uniform_lines, center_lines]).unique(sorted=True)
 
