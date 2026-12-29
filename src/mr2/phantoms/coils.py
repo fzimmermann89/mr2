@@ -39,8 +39,8 @@ def birdcage_2d(
     """
     dim = [n_coils, image_dimensions.y, image_dimensions.x]
     x_co, y_co = torch.meshgrid(
-        torch.linspace(-dim[2] // 2, dim[2] // 2 - 1, dim[2]),
-        torch.linspace(-dim[1] // 2, dim[1] // 2 - 1, dim[1]),
+        torch.arange(dim[2]) - dim[2] // 2,
+        torch.arange(dim[1]) - dim[1] // 2,
         indexing='xy',
     )
 

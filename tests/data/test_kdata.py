@@ -1,5 +1,6 @@
 """Tests for the KData class."""
 
+import io
 import re
 import shutil
 from collections.abc import Sequence
@@ -535,7 +536,7 @@ def test_KData_remove_readout_os(monkeypatch, random_kheader: KHeader) -> None:
 
     # Create kspace and image with oversampling
     phantom_os = EllipsePhantomTestData(n_y=n_k1, n_x=n_k0_oversampled)
-    kdata_os = phantom_os.phantom.kspace(phantom_os.ky, phantom_os.kx)
+    kdata_os = phantom_os.phantom.kspace(phantom_os.ky, phantom_os.kx) * (n_k1 * n_k0_oversampled) ** 0.5
     img_dim = SpatialDimension(z=1, y=n_k1, x=n_k0_oversampled)
     img_tensor = phantom_os.phantom.image_space(img_dim)
 
@@ -745,8 +746,31 @@ def test_KData_to_file(ismrmrd_cart, tmp_path_factory):
     torch.testing.assert_close(
         kdata.header.acq_info.acquisition_time_stamp, kdata_reload.header.acq_info.acquisition_time_stamp
     )
+    torch.testing.assert_close(kdata.header.acq_info.idx.k1, kdata_reload.header.acq_info.idx.k1)
+    torch.testing.assert_close(kdata.header.acq_info.flags, kdata_reload.header.acq_info.flags)
     assert kdata.header.encoding_fov.x == kdata_reload.header.encoding_fov.x
     assert kdata.header.recon_matrix == kdata_reload.header.recon_matrix
+
+
+@pytest.mark.parametrize('vendor', ['Siemens', 'OSI2'])
+def test_KData_to_file_constant_data(ismrmrd_cart, tmp_path, vendor: str) -> None:
+    """Constant and conjugated data is written correctly."""
+    kdata = KData.from_file(ismrmrd_cart.filename, DummyTrajectory())
+    expected = torch.full_like(kdata.data, 1 - 2j)
+    kdata.header.vendor = vendor
+    kdata = KData(header=kdata.header, data=torch.full_like(kdata.data, 1 + 2j).conj(), traj=kdata.traj)
+    kdata.to_file(tmp_path / 'constant.h5')
+    actual = KData.from_file(tmp_path / 'constant.h5', DummyTrajectory())
+    torch.testing.assert_close(actual.data.broadcast_to(expected.shape), expected)
+
+
+def test_KData_to_file_real_data(ismrmrd_cart) -> None:
+    """Real-valued data is written to a file object."""
+    kdata = KData.from_file(ismrmrd_cart.filename, DummyTrajectory())
+    expected = kdata.data.real
+    file = io.BytesIO()
+    KData(header=kdata.header, data=expected, traj=kdata.traj).to_file(file)
+    torch.testing.assert_close(KData.from_file(file, DummyTrajectory()).data, expected.to(torch.complex64))
 
 
 def test_KData_repr(consistently_shaped_kdata: KData) -> None:
