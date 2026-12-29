@@ -180,10 +180,10 @@ from mr2.algorithms.optimizers.pdhg import PDHGStatus
 
 def callback(optimizer_status: PDHGStatus) -> None:
     """Print the value of the objective functional every 16th iteration."""
-    iteration = optimizer_status['iteration_number']
-    solution = optimizer_status['solution']
+    iteration = optimizer_status.iteration_number
+    solution = optimizer_status.solution
     if iteration % 16 == 0:
-        print(f'Iteration {iteration: >3}: Objective = {optimizer_status["objective"](*solution).item():.3e}')
+        print(f'Iteration {iteration: >3}: Objective = {optimizer_status.objective(*solution).item():.3e}')
 
 
 # %%

@@ -75,10 +75,10 @@ def test_callback() -> None:
     )
     image = reconstruction(data).data
     (status,) = statuses
-    torch.testing.assert_close(status['solution'][0], image)
+    torch.testing.assert_close(status.solution[0], image)
     matrices = image.reshape(3, 2, 2, 2, 2).permute(1, 3, 0, 2, 4).flatten(-2)
     expected = 0.5 * (image - data.data).abs().square().sum() + 0.2 * torch.linalg.svdvals(matrices).sum()
-    torch.testing.assert_close(status['objective'](image), expected)
+    torch.testing.assert_close(status.objective(image), expected)
 
 
 def test_invalid_dimensions(fully_sampled_kdata: KData) -> None:

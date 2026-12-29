@@ -25,7 +25,7 @@ def test_pdhg_default_functionals(device: str, stepsize: float | None) -> None:
     initial = torch.tensor([[-3.0, 0.0, 4.0], [1.0, 2.0, -1.0]], device=device)
 
     def callback(status: PDHGStatus) -> None:
-        objective = status['objective'](*status['solution'])
+        objective = status.objective(*status.solution)
         assert objective.device == initial.device
         assert torch.isfinite(objective).all()
 

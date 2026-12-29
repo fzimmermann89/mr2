@@ -1,11 +1,13 @@
 """Stabilized Bi-Conjugate Gradient method for non-symmetric linear systems."""
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from warnings import warn
 
 import torch
-from typing_extensions import TypedDict, Unpack
+from typing_extensions import Unpack
 
+from mr2.algorithms.optimizers.OptimizerStatus import OptimizerStatus
 from mr2.operators import MultiIdentityOp
 from mr2.operators.LinearOperator import LinearOperator
 from mr2.operators.LinearOperatorMatrix import LinearOperatorMatrix
@@ -23,11 +25,10 @@ def vdot(a: Sequence[torch.Tensor], b: Sequence[torch.Tensor], force_real: bool 
 OperatorMatrixLikeCallable = Callable[[Unpack[tuple[torch.Tensor, ...]]], tuple[torch.Tensor, ...]]
 
 
-class BiCGStatus(TypedDict):
+@dataclass
+class BiCGStatus(OptimizerStatus):
     """BiCG callback status."""
 
-    solution: tuple[torch.Tensor, ...]
-    iteration_number: int
     residual: tuple[torch.Tensor, ...]
 
 
@@ -162,7 +163,7 @@ def bicg(
         previous_product = arbitrary_dot_residual
 
         if callback is not None:
-            continue_iterations = callback({'solution': solution, 'iteration_number': iteration, 'residual': residual})
+            continue_iterations = callback(BiCGStatus(solution=solution, iteration_number=iteration, residual=residual))
             if continue_iterations is False:
                 break
 

@@ -148,9 +148,9 @@ history: dict[int, torch.Tensor] = {}
 
 def record_fit(status: OptimizerStatus) -> None:
     """Save coil images at the selected Adam steps."""
-    step = status['iteration_number'] + 1
+    step = status.iteration_number + 1
     if step in steps:
-        history[step] = status['solution'][0]
+        history[step] = status.solution[0]
 
 
 sampled = GaussianSplatReconstruction(

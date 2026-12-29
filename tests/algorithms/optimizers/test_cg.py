@@ -232,7 +232,7 @@ def test_callback(
     # callback function; if the function is called during the iterations, the
     # test is successful
     def callback(cg_status: CGStatus) -> None:
-        _, _, _ = cg_status['iteration_number'], cg_status['solution'][0], cg_status['residual'][0].norm()
+        _, _, _ = cg_status.iteration_number, cg_status.solution[0], cg_status.residual[0].norm()
         assert True
 
     algorithm(operator, right_hand_side, callback=callback)

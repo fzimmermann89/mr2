@@ -195,7 +195,7 @@ class GaussianSplatReconstruction(DirectReconstruction):
                 with torch.no_grad():
                     (image,) = render(*parameters())
                     solution = image * scale.unsqueeze(-4)
-                if self.callback({'solution': (solution,), 'iteration_number': iteration}) is False:
+                if self.callback(OptimizerStatus(solution=(solution,), iteration_number=iteration)) is False:
                     break
 
         with torch.no_grad():

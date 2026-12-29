@@ -130,7 +130,7 @@ def adam(
             old_objective = objective_
 
         if callback is not None:
-            continue_iterations = callback({'solution': parameters, 'iteration_number': iteration})
+            continue_iterations = callback(OptimizerStatus(solution=parameters, iteration_number=iteration))
             if continue_iterations is False:
                 break
 
