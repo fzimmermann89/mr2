@@ -6,7 +6,7 @@ import pytest
 import torch
 from mr2.algorithms.optimizers import admm_l2, admm_linear
 from mr2.algorithms.optimizers.admm import ADMML2Status, ADMMLinearStatus
-from mr2.operators import IdentityOp, LinearOperatorMatrix
+from mr2.operators import EinsumOp, IdentityOp, LinearOperatorMatrix
 from mr2.operators.functionals import L1Norm, L2NormSquared
 from mr2.utils import RandomGenerator
 
@@ -104,7 +104,7 @@ def test_admm_linear_callback_early_stop() -> None:
             admm_status.solution[0],
             admm_status.z,
             admm_status.u,
-            admm_status.objective(*admm_status.solution),
+            admm_status.objective_value,
         )
         callback_count += 1
         return False
@@ -131,14 +131,13 @@ def test_admm_l2_callback_early_stop() -> None:
     callback_count = 0
 
     def callback(admm_status: ADMML2Status):
-        assert admm_status.objective is not None
         nonlocal callback_count
         _, _, _, _, _ = (
             admm_status.iteration_number,
             admm_status.solution[0],
             admm_status.z,
             admm_status.u,
-            admm_status.objective(*admm_status.solution),
+            admm_status.objective_value,
         )
         callback_count += 1
         return False
@@ -452,7 +451,7 @@ def test_block_updates_and_residuals(dtype: torch.dtype) -> None:
         torch.testing.assert_close(torch.stack(status.dual_residual), dual)
         torch.testing.assert_close(torch.stack(status.u), u)
         torch.testing.assert_close(status.data_fidelity(), 0.5 * (x - data).abs().square().sum())
-        assert status.objective is None
+        assert status.objective_value is None
         z = z_new
     assert len(statuses) == 2
     torch.testing.assert_close(torch.stack(result), x)
@@ -481,8 +480,8 @@ def test_transformed_l1_residual_stopping(as_callable: bool) -> None:
     assert 1 < len(statuses) < 256
     status = statuses[-1]
     assert (status.objective is None) is as_callable
-    if status.objective is not None:
-        torch.testing.assert_close(status.objective(result), 0.5 * (result - data).square().sum() + g(2 * result)[0])
+    if status.objective_value is not None:
+        torch.testing.assert_close(status.objective_value, 0.5 * (result - data).square().sum() + g(2 * result)[0])
 
 
 def test_solution_stopping_compatibility() -> None:
@@ -499,8 +498,8 @@ def test_solution_stopping_compatibility() -> None:
         tolerance=1e-7,
         callback=statuses.append,
     )
-    torch.testing.assert_close(result, data)
-    assert not statuses
+    torch.testing.assert_close(result, data - 1)
+    assert statuses
 
 
 def test_functional_broadcast_and_promotion() -> None:
@@ -556,3 +555,46 @@ def test_callback_data_fidelity_is_lazy() -> None:
         expected = 0.5 * (2 * status.solution[0] - data).square().sum()
         torch.testing.assert_close(status.data_fidelity(), expected)
         assert len(forward_calls) == baseline_calls + index
+
+
+@pytest.mark.parametrize('variant', ['l2', 'linear'])
+def test_admm_varying_penalty(variant: str) -> None:
+    """A penalty parameter varying in the split space does not change the solution."""
+    data = torch.tensor([3.0, 6.0], dtype=torch.float64)
+    swap = EinsumOp(torch.tensor([[0.0, 1.0], [1.0, 0.0]], dtype=torch.float64))
+    tau = torch.tensor([0.5, 2.0], dtype=torch.float64)
+    g = L1Norm()
+    if variant == 'l2':
+        (result,) = admm_l2(g, IdentityOp(), data, swap, torch.zeros_like(data), tau=tau, max_iterations=100)
+    else:
+        f = 0.5 * L2NormSquared(target=data)
+        (result,) = admm_linear(f, g, swap, torch.zeros_like(data), tau=tau, mu=0.2, max_iterations=300)
+    torch.testing.assert_close(result, torch.tensor([2.0, 5.0], dtype=torch.float64), atol=1e-3, rtol=0)
+
+
+def test_admm_linear_does_not_stop_at_initial_value() -> None:
+    """The first update can be zero even if the initial value is not the solution."""
+    data = torch.tensor([3.0, 6.0])
+    (result,) = admm_linear(
+        0.5 * L2NormSquared(target=data), L1Norm(), IdentityOp(), data, tau=1.0, mu=0.5, tolerance=1e-6
+    )
+    torch.testing.assert_close(result, torch.tensor([2.0, 5.0]), atol=1e-3, rtol=0)
+
+
+@pytest.mark.parametrize('tau', [1.0, torch.tensor([0.5, 2.0])])
+def test_admm_l2_start_at_data(tau: float | torch.Tensor) -> None:
+    """The unchanged solution in the first iteration is not the minimizer. Tau can be different for each element."""
+    data = torch.tensor([3.0, 6.0])
+    residuals = []
+    (solution,) = admm_l2(
+        L1Norm(),
+        IdentityOp(),
+        data,
+        IdentityOp(),
+        data,
+        tau=tau,
+        tolerance=1e-6,
+        callback=lambda status: residuals.append(status.dual_residual[0].norm()),
+    )
+    torch.testing.assert_close(solution, torch.tensor([2.0, 5.0]), atol=1e-4, rtol=1e-4)
+    assert residuals[-1] < 1e-4

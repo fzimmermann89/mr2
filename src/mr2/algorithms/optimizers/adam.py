@@ -124,7 +124,7 @@ def adam(
 
         if tolerance_change > 0:
             objective_ = objective.item()
-            change = old_objective - objective_
+            change = abs(old_objective - objective_)
             if change < tolerance_change:
                 break
             old_objective = objective_
