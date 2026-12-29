@@ -315,3 +315,32 @@ def test_KTrajectorySpiral() -> None:
     assert trajectory.kz.shape == (1, 1, 1, 1, 1)
     assert trajectory.ky.shape == (1, 1, 1, 4, 1024)
     assert trajectory.kx.shape == (1, 1, 1, 4, 1024)
+
+
+def test_KTrajectorySunflowerGoldenRpe_order() -> None:
+    """The position of a spoke is independent of the order of the acquisition."""
+
+    def trajectory(k2_idx: torch.Tensor) -> torch.Tensor:
+        return KTrajectorySunflowerGoldenRpe()(
+            n_k0=4, k0_center=2, k1_idx=torch.arange(6)[:, None], k1_center=3, k2_idx=k2_idx[:, None, None]
+        ).as_tensor()
+
+    order = torch.tensor([2, 0, 3, 1])
+    torch.testing.assert_close(trajectory(order), trajectory(torch.arange(4))[..., order, :, :])
+
+
+@pytest.mark.parametrize('density_factor', [0.5, 1.0, 2.0])
+def test_KTrajectorySpiral_continuous(density_factor: float) -> None:
+    """The spiral does not jump when the gradient amplitude limit is reached."""
+    calculate = KTrajectorySpiral2D(
+        fov=0.24, max_gradient=0.04, max_slewrate=150, acceleration_per_interleave=8, density_factor=density_factor
+    )
+    trajectory = calculate(
+        n_k0=4096,
+        k1_idx=torch.zeros(1, 1, 1, 1, 1),
+        encoding_matrix=SpatialDimension(1, 256, 256),
+        reversed_readout_mask=None,
+    )
+    k = torch.complex(trajectory.kx.squeeze(), trajectory.ky.squeeze())
+    assert k.diff().abs().max() < 5
+    torch.testing.assert_close(k[-1].abs(), torch.tensor(128.0), atol=0.1, rtol=0)

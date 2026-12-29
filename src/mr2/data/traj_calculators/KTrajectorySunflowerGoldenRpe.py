@@ -1,6 +1,7 @@
 """Radial phase encoding (RPE) trajectory class with sunflower pattern."""
 
-import numpy as np
+from dataclasses import dataclass
+
 import torch
 
 from mr2.data.KTrajectory import KTrajectory
@@ -10,18 +11,17 @@ from mr2.utils.reshape import unsqueeze_tensors_left
 GOLDEN_RATIO = 0.5 * (5**0.5 + 1)
 
 
+@dataclass
 class KTrajectorySunflowerGoldenRpe(KTrajectoryCalculator):
     """Radial phase encoding trajectory with a sunflower pattern."""
 
-    def __init__(self) -> None:
-        """Initialize KTrajectorySunflowerGoldenRpe."""
-        self.angle = torch.pi * 0.618034
+    angle: float = torch.pi * 0.618034
+    """Angle in rad between two radial phase encoding lines."""
 
     def _apply_sunflower_shift_between_rpe_lines(
         self,
         radial: torch.Tensor,
         angles: torch.Tensor,
-        k2_idx: torch.Tensor,
     ) -> torch.Tensor:
         """Shift radial phase encoding lines relative to each other.
 
@@ -33,21 +33,14 @@ class KTrajectorySunflowerGoldenRpe(KTrajectoryCalculator):
             position along radial direction
         angles
             angle of spokes
-        k2_idx
-            indices in k2
 
         Returns
         -------
             shifted radial positions
         """
-        angles = angles.flatten()
-        _, indices = np.unique(angles, return_index=True)
-        shift_idx = np.argsort(indices)
-        k2_idx, radial = torch.broadcast_tensors(k2_idx, radial)
-        radial = radial.contiguous()
-        for ind, shift in enumerate(shift_idx):
-            radial[k2_idx == ind] += ((shift * GOLDEN_RATIO) % 1) - 0.5
-        return radial
+        _, shift_idx = torch.unique(angles, return_inverse=True)
+        shift = (shift_idx * GOLDEN_RATIO) % 1 - 0.5
+        return radial + shift
 
     def __call__(
         self,
@@ -84,7 +77,7 @@ class KTrajectorySunflowerGoldenRpe(KTrajectoryCalculator):
         angles = (k2_idx * self.angle) % torch.pi
 
         radial = (k1_idx - k1_center).to(torch.float32)
-        radial = self._apply_sunflower_shift_between_rpe_lines(radial, angles, k2_idx)
+        radial = self._apply_sunflower_shift_between_rpe_lines(radial, angles)
         # Asymmetric k-space point is used to obtain a self-navigator signal, thus should be in k-space center
         radial[(k1_idx == 0).broadcast_to(radial.shape)] = 0
 
