@@ -113,7 +113,8 @@ def espirit(
     offsets = torch.arange(shape[0], device=kernels.device, dtype=kernels.real.dtype) - shape[0] // 2
     maps = kernels.new_empty(n_coils, *shape)
 
-    for out, offset in zip(maps.split(slices_per_batch, dim=1), offsets.split(slices_per_batch), strict=True):
+    for start in range(0, shape[0], slices_per_batch):
+        offset = offsets[start : start + slices_per_batch]
         # Evaluate the inverse Fourier sum explicitly along the split axis, then
         # use ifft2 for the other two axes. Together these give the 3D inverse
         # transform without allocating the full covariance volume. Accumulate
@@ -138,7 +139,7 @@ def espirit(
 
         # Power iterations for the dominant eigenvector in each voxel.
         for _ in range(n_iterations):
-            v /= v.abs().square().sum(dim=0).sqrt().clamp_min(1e-12)
+            v = v / v.abs().square().sum(dim=0).sqrt().clamp_min(1e-12)
             v = torch.einsum('abzyx,bzyx->azyx', aha, v)
         max_eig = v.abs().square().sum(dim=0).sqrt()
         csm = v / max_eig.clamp_min(1e-12)
@@ -150,7 +151,6 @@ def espirit(
         phase = torch.where(reference.abs() > 1e-12, reference.conj() / reference.abs().clamp_min(1e-12), 1)
         csm = csm * phase
 
-        csm *= max_eig > crop_threshold
-        out.copy_(csm)
+        maps[:, start : start + slices_per_batch] = csm * (max_eig > crop_threshold)
 
     return maps.movedim(1, axis + 1)

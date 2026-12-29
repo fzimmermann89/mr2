@@ -240,3 +240,10 @@ def test_apodization_windows() -> None:
     (hann_window(outside, 2) + radial_hann_window((outside,), (2.0,)) + gaussian_window(outside, 2)).sum().backward()
     assert outside.grad is not None
     torch.testing.assert_close(outside.grad, torch.zeros_like(outside))
+
+
+def test_filters_one_dimensional_and_even_width() -> None:
+    """1D inputs and even filter widths are supported without padding."""
+    x = torch.arange(6.0)
+    torch.testing.assert_close(gaussian_filter(x, 1.0), gaussian_filter(x[None], 1.0, dim=-1)[0])
+    torch.testing.assert_close(uniform_filter(x, 2, pad_mode='none'), torch.arange(5) + 0.5)

@@ -1,7 +1,7 @@
 """Walsh method for coil sensitivity map calculation."""
 
 import torch
-from einops import einsum, reduce
+from einops import einsum, rearrange, reduce
 
 from mr2.algorithms.csm.extrapolate import extrapolate_csm
 from mr2.data.SpatialDimension import SpatialDimension
@@ -95,19 +95,20 @@ def walsh(
     coil_covariance = einsum(
         images,
         images.conj(),
-        '... coil_out z y x pool, ... coil_in z y x pool -> ... coil_out coil_in z y x',
+        '... coil_out z y x pool, ... coil_in z y x pool -> ... z y x coil_out coil_in',
     )
 
     # Smooth covariance
-    coil_covariance = uniform_filter(coil_covariance, width=smoothing_width.zyx, dim=(-3, -2, -1))
+    coil_covariance = uniform_filter(coil_covariance, width=smoothing_width.zyx, dim=(-5, -4, -3))
 
     # Power iterations for dominant eigenvector
-    v = coil_covariance.sum(dim=-4)
+    v = coil_covariance.sum(dim=-1)
     for _ in range(n_power_iterations):
-        v = v / (vector_norm(v, dim=-4, keepdim=True) + eps)
-        v = einsum(coil_covariance, v, '... coil_out coil_in z y x, ... coil_in z y x -> ... coil_out z y x')
+        v = v / (vector_norm(v, dim=-1, keepdim=True) + eps)
+        v = einsum(coil_covariance, v, '... coil_out coil_in, ... coil_in -> ... coil_out')
 
-    csm = v / (vector_norm(v, dim=-4, keepdim=True) + eps)
+    v = v / (vector_norm(v, dim=-1, keepdim=True) + eps)
+    csm = rearrange(v, '... z y x coils -> ... coils z y x')
 
     if align_phase:
         phase_reference = images[..., 0]

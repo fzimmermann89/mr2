@@ -127,3 +127,36 @@ def test_ssim_cuda_masked_backward_after_move() -> None:
     assert cuda_prediction.grad.is_cuda
     assert torch.isfinite(cuda_prediction.grad).all()
     assert cuda_prediction.grad.abs().sum() > 0
+
+
+@pytest.mark.parametrize('dtype', [torch.float16, torch.float32])
+def test_ssim_identical_images(dtype: torch.dtype) -> None:
+    """Identical images are a stationary maximum, also for small and constant values."""
+    image = torch.zeros(1, 32, 32, dtype=dtype)
+    image[:, 12:20, 12:20] = 0.25
+    for target in (image, torch.ones_like(image)):
+        prediction = target.clone().requires_grad_()
+        (ssim,) = SSIM(target)(prediction)
+        torch.testing.assert_close(ssim, torch.tensor(1.0), check_dtype=False)
+        (gradient,) = torch.autograd.grad(ssim, prediction)
+        torch.testing.assert_close(gradient, torch.zeros_like(gradient))
+
+
+def test_ssim_low_contrast() -> None:
+    """The result for a constant target is not dominated by rounding errors."""
+    target = torch.full((1, 32, 32), 0.2)
+    prediction = target + 1e-4 * RandomGenerator(0).randn_tensor((1, 32, 32), dtype=torch.float32)
+    torch.testing.assert_close(SSIM(target)(prediction)[0], torch.tensor(0.0), atol=1e-3, rtol=0)
+
+
+@pytest.mark.parametrize('outside', [1e6, torch.nan])
+def test_ssim_outside_of_mask(outside: float) -> None:
+    """Values outside of the mask do not matter."""
+    rng = RandomGenerator(0)
+    target = rng.float32_tensor((1, 1, 32, 32))
+    prediction = target + 0.1 * rng.float32_tensor((1, 1, 32, 32))
+    mask = torch.zeros_like(target, dtype=torch.bool)
+    mask[..., 4:-4, 4:-4] = True
+    (expected,) = SSIM(target[..., 4:-4, 4:-4])(prediction[..., 4:-4, 4:-4])
+    (actual,) = SSIM(target.masked_fill(~mask, outside), mask)(prediction.masked_fill(~mask, outside))
+    torch.testing.assert_close(actual, expected)

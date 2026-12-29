@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import torch
@@ -125,13 +126,30 @@ class CsmData(IData, init=False):
         return cls(header=IHeader.from_kheader(acs.header), data=csm_data)
 
     @classmethod
+    def _from_idata(
+        cls,
+        csm_function: Callable[[torch.Tensor], torch.Tensor],
+        idata: IData,
+        chunk_size_otherdim: int | None,
+        downsampled_size: int | SpatialDimension[int] | None,
+    ) -> Self:
+        """Apply a csm function to each volume, optionally at a lower resolution."""
+        csm_function = apply_lowres(
+            csm_function, size=get_downsampled_size(idata.data.shape, downsampled_size), dim=(-3, -2, -1)
+        )
+        csm = torch.vmap(csm_function, chunk_size=chunk_size_otherdim)(idata.data.flatten(end_dim=-5))
+        # upsampled csm requires normalization
+        csm = torch.nn.functional.normalize(csm.reshape(idata.data.shape), p=2, dim=-4, eps=1e-9)
+        return cls(header=idata.header, data=csm)
+
+    @classmethod
     def from_kdata_walsh(
         cls,
         kdata: KData,
         noise: KNoise | None = None,
         smoothing_width: int | SpatialDimension[int] = 5,
         align_phase: bool = True,
-        chunk_size_otherdim: int | None = None,
+        chunk_size_otherdim: int | None = 8,
         downsampled_size: int | SpatialDimension[int] | None = None,
     ) -> Self:
         """Create csm object from k-space data using Walsh method.
@@ -151,7 +169,7 @@ class CsmData(IData, init=False):
             described in [INA2013]_.
         chunk_size_otherdim
             How many elements of the other dimensions should be processed at once.
-            Default is `None`, which means that all elements are processed at once.
+            If `None`, all elements are processed at once.
         downsampled_size
             IData will be downsampled to this size before calculating the csm to speed up the calculation and
             reduce memory requirements. The final csm will be upsampled to the original size. If set to `None` no
@@ -177,7 +195,7 @@ class CsmData(IData, init=False):
         idata: IData,
         smoothing_width: int | SpatialDimension[int] = 5,
         align_phase: bool = True,
-        chunk_size_otherdim: int | None = None,
+        chunk_size_otherdim: int | None = 8,
         downsampled_size: int | SpatialDimension[int] | None = None,
     ) -> Self:
         """Create csm object from image data using Walsh method.
@@ -195,7 +213,7 @@ class CsmData(IData, init=False):
             described in [INA2013]_.
         chunk_size_otherdim:
             How many elements of the other dimensions should be processed at once.
-            Default is `None`, which means that all elements are processed at once.
+            If `None`, all elements are processed at once.
         downsampled_size
             IData will be downsampled to this size before calculating the csm to speed up the calculation and
             reduce memory requirements. The final csm will be upsampled to the original size. If set to `None` no
@@ -208,19 +226,9 @@ class CsmData(IData, init=False):
         """
         from mr2.algorithms.csm.walsh import walsh
 
-        csm_fun = torch.vmap(
-            lambda img: apply_lowres(
-                lambda x: walsh(x, smoothing_width, align_phase=align_phase),
-                size=get_downsampled_size(idata.data.shape, downsampled_size),
-                dim=(-3, -2, -1),
-            )(img),
-            chunk_size=chunk_size_otherdim,
+        return cls._from_idata(
+            lambda x: walsh(x, smoothing_width, align_phase=align_phase), idata, chunk_size_otherdim, downsampled_size
         )
-        csm_tensor = csm_fun(idata.data.flatten(end_dim=-5)).reshape(idata.data.shape)
-        # upsampled csm requires normalization
-        csm_tensor = torch.nn.functional.normalize(csm_tensor, p=2, dim=-4, eps=1e-9)
-        csm = cls(header=idata.header, data=csm_tensor)
-        return csm
 
     @classmethod
     def from_kdata_inati(
@@ -229,7 +237,7 @@ class CsmData(IData, init=False):
         noise: KNoise | None = None,
         smoothing_width: int | SpatialDimension[int] = 5,
         n_iterations: int = 10,
-        chunk_size_otherdim: int | None = None,
+        chunk_size_otherdim: int | None = 8,
         downsampled_size: int | SpatialDimension[int] | None = None,
     ) -> Self:
         """Create csm object from k-space data using the iterative Inati method.
@@ -249,7 +257,7 @@ class CsmData(IData, init=False):
             coil sensitivity maps.
         chunk_size_otherdim
             How many elements of the other dimensions should be processed at once.
-            Default is `None`, which means that all elements are processed at once.
+            If `None`, all elements are processed at once.
         downsampled_size
             IData will be downsampled to this size before calculating the csm to speed up the calculation and
             reduce memory requirements. The final csm will be upsampled to the original size. If set to `None` no
@@ -275,7 +283,7 @@ class CsmData(IData, init=False):
         idata: IData,
         smoothing_width: int | SpatialDimension[int] = 5,
         n_iterations: int = 10,
-        chunk_size_otherdim: int | None = None,
+        chunk_size_otherdim: int | None = 8,
         downsampled_size: int | SpatialDimension[int] | None = None,
     ) -> Self:
         """Create csm object from image data using the iterative Inati method.
@@ -293,7 +301,7 @@ class CsmData(IData, init=False):
             coil sensitivity maps.
         chunk_size_otherdim:
             How many elements of the other dimensions should be processed at once.
-            Default is `None`, which means that all elements are processed at once.
+            If `None`, all elements are processed at once.
         downsampled_size
             IData will be downsampled to this size before calculating the csm to speed up the calculation and
             reduce memory requirements. The final csm will be upsampled to the original size. If set to `None` no
@@ -305,19 +313,9 @@ class CsmData(IData, init=False):
         """
         from mr2.algorithms.csm.inati import inati
 
-        csm_fun = torch.vmap(
-            lambda img: apply_lowres(
-                lambda x: inati(x, smoothing_width, n_iterations=n_iterations),
-                size=get_downsampled_size(idata.data.shape, downsampled_size),
-                dim=(-3, -2, -1),
-            )(img),
-            chunk_size=chunk_size_otherdim,
+        return cls._from_idata(
+            lambda x: inati(x, smoothing_width, n_iterations=n_iterations), idata, chunk_size_otherdim, downsampled_size
         )
-        csm_tensor = csm_fun(idata.data.flatten(end_dim=-5)).reshape(idata.data.shape)
-        # upsampled csm requires normalization
-        csm_tensor = torch.nn.functional.normalize(csm_tensor, p=2, dim=-4, eps=1e-9)
-        csm = cls(header=idata.header, data=csm_tensor)
-        return csm
 
     def as_operator(self) -> SensitivityOp:
         """Create SensitivityOp using a copy of the CSMs."""
