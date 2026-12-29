@@ -907,6 +907,16 @@ def test_grid_sampling_op_outside(dim: int) -> None:
         torch.testing.assert_close((back @ (shift @ other))(image), back(*shift(*other(image))))
 
 
+def test_grid_sampling_op_composition_outside() -> None:
+    """Composition of a batch of 2D shifts with a smaller 3D shift does not bring back pixels from outside."""
+    volume, zero = torch.ones(2, 1, 6, 6, 8), torch.zeros(1, 6, 6, 8)
+    small = GridSamplingOp.from_displacement(zero + 0.5, zero, zero + 0.1)
+    large = GridSamplingOp.from_displacement(
+        None, torch.zeros(2, 6, 8), torch.tensor([3.0, 5.0])[:, None, None].expand(2, 6, 8)
+    )
+    torch.testing.assert_close((small @ large)(volume), small(*large(volume)))
+
+
 def test_grid_sampling_op_displacement_align_corners() -> None:
     """The displacement is in voxels for both conventions of the normalized grid."""
     affine = torch.tensor([[[1.0, 0.0, 0.25], [0.0, 1.0, 0.5]]])
