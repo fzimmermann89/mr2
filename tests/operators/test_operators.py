@@ -491,3 +491,17 @@ def test_gram_correctness():
     actual = gram(u)[0]
     expected = op.H(*op(u))[0]
     torch.testing.assert_close(actual, expected)
+
+
+def test_gram_follows_scaling() -> None:
+    """The cached gram uses the current value of a trainable scaling and can be differentiated repeatedly."""
+    scale = torch.nn.Parameter(torch.tensor(2.0))
+    operator = LinearOperatorMatrix(((scale * IdentityOp(),),))
+    x = torch.ones(3)
+    torch.testing.assert_close(operator.gram(x)[0], 4 * x)
+    with torch.no_grad():
+        scale.fill_(3.0)
+    for _ in range(2):
+        (result,) = operator.gram(x)
+        torch.testing.assert_close(result, 9 * x)
+        torch.testing.assert_close(torch.autograd.grad(result.sum(), scale)[0], torch.tensor(18.0))

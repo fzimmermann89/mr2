@@ -395,12 +395,12 @@ class LinearOperatorMatrix(Operator[Unpack[tuple[torch.Tensor, ...]], tuple[torc
 
         if len(initial_value) != self.shape[1]:
             raise ValueError('Initial value should have the same length as the operator has columns.')
+        # broadcast, as the domains can have different numbers of dimensions
         norms = torch.stack(
-            [
-                torch.stack([_singlenorm(op, iv) for op, iv in zip(row, initial_value, strict=True)])
-                for row in self._operators
-            ]
-        )
+            torch.broadcast_tensors(
+                *[_singlenorm(op, iv) for row in self._operators for op, iv in zip(row, initial_value, strict=True)]
+            )
+        ).unflatten(0, self.shape)
         return torch.linalg.matrix_norm(norms.movedim((0, 1), (-2, -1)), ord=2)
 
     def __or__(self, other: LinearOperator | LinearOperatorMatrix) -> Self:

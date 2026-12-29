@@ -35,7 +35,7 @@ class ZeroOp(LinearOperator):
 
         This operator returns a tensor of zeros. Depending on the `keep_shape`
         attribute set during initialization, the output will either be a
-        tensor of zeros with the same shape as the input `x`, or a scalar zero.
+        tensor of zeros with the same shape as the input `x`, or `torch.tensor(0)`.
 
         Parameters
         ----------
@@ -63,7 +63,7 @@ class ZeroOp(LinearOperator):
         if self.keep_shape:
             return (torch.zeros_like(x),)
         else:
-            return (torch.tensor(0),)
+            return (x.new_zeros((), dtype=torch.int64),)
 
     def adjoint(self, x: torch.Tensor) -> tuple[torch.Tensor,]:
         """Apply the adjoint of the zero operator.
@@ -84,10 +84,7 @@ class ZeroOp(LinearOperator):
             if `keep_shape` is `True`, or `torch.tensor(0)` if `keep_shape` is `False`.
 
         """
-        if self.keep_shape:
-            return (torch.zeros_like(x),)
-        else:
-            return (torch.tensor(0),)
+        return self.forward(x)
 
     @property
     def H(self) -> LinearOperator:  # noqa: N802

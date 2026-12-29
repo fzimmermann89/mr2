@@ -35,12 +35,11 @@ class Jacobian(LinearOperator):
         self._operator = operator
         self._f_x0: tuple[torch.Tensor, ...] | None = None
 
-    def _apply(self, fn: Callable[[torch.Tensor], torch.Tensor], recurse: bool = True) -> 'Jacobian':
-        """Discard cached values after converting registered tensors."""
-        result = super()._apply(fn, recurse=recurse)
+    def _clear_cached_properties(self) -> None:
+        """Discard the value and derivative on conversion or state loading."""
+        super()._clear_cached_properties()
         self._vjp = None
         self._f_x0 = None
-        return result
 
     def adjoint(self, *x: torch.Tensor) -> tuple[torch.Tensor, ...]:  # type:ignore[override]
         """Apply the adjoint operator.
@@ -57,7 +56,7 @@ class Jacobian(LinearOperator):
         if self._vjp is None:
             self._f_x0, self._vjp, *_ = torch.func.vjp(self._operator, *self._x0)
         assert self._vjp is not None
-        return (self._vjp(x)[0],)
+        return self._vjp(x)
 
     def __call__(self, *x: torch.Tensor | HasTensorData) -> tuple[torch.Tensor, ...]:  # type:ignore[override]
         """Apply the operator.
