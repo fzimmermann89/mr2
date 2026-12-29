@@ -36,3 +36,16 @@ def test_reduce_repeat_dim() -> None:
     expanded = original.expand(5, 2, 2, 5)
     result = reduce_repeat(expanded, tol=0, dim=(1, -2))
     assert result.shape == (5, 1, 1, 5)
+    assert result.untyped_storage().nbytes() == original.untyped_storage().nbytes()  # still broadcasted
+
+
+def test_reduce_repeat_integer() -> None:
+    """Integers are compared exactly for all dtypes."""
+    values = torch.tensor([[0, 65535], [0, 65535]], dtype=torch.uint16)
+    assert (reduce_repeat(values, tol=1e6) == values[:1]).all()
+    assert reduce_repeat(values).shape == (1, 2)
+
+
+def test_reduce_repeat_empty() -> None:
+    """Empty tensors are not changed."""
+    assert reduce_repeat(torch.zeros(0, 3)).shape == (0, 3)

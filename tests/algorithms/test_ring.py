@@ -31,6 +31,7 @@ def simulate_kdata(n_spokes: int, k0_center: float = 128.0, reverse_odd: bool = 
                     EllipseParameters(center_x=0.0, center_y=0.0, radius_x=0.3, radius_y=0.35, intensity=0.3),
                 ]
             ).kspace(acquired_ky, acquired_kx)
+            * 128
             for x, y in ((0.2, 0.2), (-0.2, 0.2), (0.2, -0.2), (-0.2, -0.2))
         ],
         dim=1,

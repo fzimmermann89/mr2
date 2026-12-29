@@ -53,8 +53,8 @@ def split_idx(idx: torch.Tensor, blocksize: int, overlap: int = 0, cyclic: bool 
     # x x x x x                 np_per_block
     step = blocksize - overlap
 
-    # For cyclic splitting utilize beginning of index to maximize number of blocks
     if cyclic:
-        idx = torch.concat((idx, idx[:step]))
+        # Fill up the last block with points from the beginning
+        idx = torch.concat((idx, idx[: min(step, blocksize - 1)]))
 
     return idx.unfold(dimension=0, size=blocksize, step=step)
