@@ -111,11 +111,8 @@ class DirectReconstruction(Reconstruction):
             return torch.zeros_like(right_hand_side)
 
         (u,) = (acquisition_model.H @ self.dcf_op)(data)
-        # Minimize the density-weighted data error of scale * u: scale = <u, u> / <Au, W Au>, as u = A^H W y
-        (k,) = acquisition_model(u)
-        (weighted_k,) = self.dcf_op(k)
+        # Minimize the density-weighted data error of scale * u: scale = <u, u> / <u, A^H W A u>, as u = A^H W y
+        (v,) = (acquisition_model.H @ self.dcf_op @ acquisition_model)(u)
         numerator = u.abs().square().sum((-3, -2, -1), keepdim=True)
-        denominator = (k.conj() * weighted_k).real.sum((-3, -2, -1), keepdim=True)
-        if u.shape[-4] == 1:  # coil-combined image
-            denominator = denominator.sum(-4, keepdim=True)
+        denominator = (u.conj() * v).real.sum((-3, -2, -1), keepdim=True)
         return numerator / denominator.clamp_min(torch.finfo(denominator.dtype).tiny) * u
