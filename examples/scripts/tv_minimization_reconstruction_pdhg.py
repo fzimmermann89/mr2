@@ -14,10 +14,13 @@
 # $x_{\mathrm{true}}$ is obtained by minimizing the following functional $\mathcal{F}$ where $\nabla$ is the
 # discretized gradient operator.
 #
-# $ \mathcal{F}(x) = \frac{1}{2}||Ax - y||_2^2 + \lambda \| \nabla x \|_1, \quad \quad \quad (1)$
+# $ \mathcal{F}(x) = ||Ax - y||_2^2 + \lambda \| \nabla x \|_{2,1}, \quad \quad \quad (1)$
+#
+# The norm $\| \nabla x \|_{2,1}$ is the sum over all voxels of the length of the complex gradient vector. This
+# isotropic TV does not favor edges along the image axes and does not depend on the phase of the image.
 #
 # The minimization of the functional $\mathcal{F}$ is a non-trivial task due to the presence of the operator
-# $\nabla$ in the non-differentiable $\ell_1$-norm. A suitable algorithm to solve the problem is the
+# $\nabla$ in the non-differentiable norm. A suitable algorithm to solve the problem is the
 # PDHG-algorithm [[Chambolle \& Pock, JMIV 2011](https://doi.org/10.1007%2Fs10851-010-0251-1)].\
 # PDHG is a method for solving problems of the form
 #
@@ -123,12 +126,12 @@ acquisition_operator = fourier_operator @ csm_operator
 # the functionals $f$ and $g$ and the operator $K$. We chose an identification for which both
 # $\mathrm{prox}_{\sigma f^{\ast}}$ and $\mathrm{prox}_{\tau g}$ are easy to compute:
 #
-# #### $f(z) = f(p,q) = f_1(p) + f_2(q) =  \frac{1}{2}\|p  - y\|_2^2 + \lambda \| q \|_1.$
+# #### $f(z) = f(p,q) = f_1(p) + f_2(q) =  \|p  - y\|_2^2 + \lambda \| q \|_{2,1}.$
 
 # %%
 regularization_lambda = 1e-5
 f_1 = mr2.operators.functionals.L2NormSquared(target=kdata_24spokes.data)
-f_2 = regularization_lambda * mr2.operators.functionals.L1NormViewAsReal()
+f_2 = regularization_lambda * mr2.operators.functionals.L21Norm(group_dim=0)
 f = mr2.operators.ProximableFunctionalSeparableSum(f_1, f_2)
 
 # %% [markdown]
@@ -152,8 +155,8 @@ g = mr2.operators.functionals.ZeroFunctional()
 # %% [markdown]
 # ```{note}
 # An obvious identification would have been
-# - $f(x) = \lambda \| x\|_1,$
-# - $g(x) = \frac{1}{2}\|Ax  - y\|_2^2,$
+# - $f(x) = \lambda \| x\|_{2,1},$
+# - $g(x) = \|Ax  - y\|_2^2,$
 # - $K(x) = \nabla x.$
 #
 # But to be able to compute $\mathrm{prox}_{\tau g}$, one would need to solve a linear system at each
@@ -233,13 +236,14 @@ show_images(
 # To make our life easier and to avoid the manual setup of the PDHG algorithm with total variation, we can use the
 # `~mr2.algorithms.reconstruction.TotalVariationRegularizedReconstruction` class. This class
 # takes care of setting up the PDHG algorithm and provides a simple interface to run the reconstruction.
+# Dimensions grouped in a tuple are regularized isotropically.
 
 # %%
 tv_reconstruction = mr2.algorithms.reconstruction.TotalVariationRegularizedReconstruction(
     kdata_24spokes,
     csm=direct_reconstruction_24.csm_op,
     max_iterations=257,
-    regularization_dim=(-2, -1),
+    regularization_dim=[(-2, -1)],
     regularization_weight=regularization_lambda,
 )
 img_tv_algo_24 = tv_reconstruction(kdata_24spokes)

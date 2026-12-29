@@ -44,10 +44,11 @@ def test_denoising_weight_dim_mismatch() -> None:
         _ = total_variation_denoising(torch.zeros(1, 1), regularization_dim=(-2,), regularization_weight=[1.0, 1.0])
 
 
-def test_denoising_repeated_dims() -> None:
+@pytest.mark.parametrize('regularization_dim', [(-2, 0), ((-2, 0), 1), ((-2, -1), 0)])
+def test_denoising_repeated_dims(regularization_dim: tuple[int | tuple[int, ...], ...]) -> None:
     """Error for repeated dims."""
     with pytest.raises(ValueError, match='Repeated values are not allowed in regularization_dim'):
-        _ = total_variation_denoising(torch.zeros(1, 1), regularization_dim=(-2, 0), regularization_weight=[1.0, 1.0])
+        _ = total_variation_denoising(torch.zeros(1, 1), regularization_dim, regularization_weight=[1.0, 1.0])
 
 
 @pytest.mark.cuda
@@ -74,6 +75,26 @@ def test_denoising_device(random_iheader: IHeader, tensor_input: bool, image_dev
         result = result.data
     assert result.device == image.device
     torch.testing.assert_close(result, expected)
+
+
+@pytest.mark.parametrize(
+    ('regularization_dim', 'weight', 'shrinkage'),
+    [
+        ([-2, -1], 0.4, 0.8),
+        ([(-2, -1)], 0.4, 0.4 * 2**0.5),
+        ([(-2, -1), 0], [0.4, 0.2], 0.4 * 2**0.5 + 0.2),
+        ([(0, 1, 2)], 0.4, 0.4 * 3**0.5),
+    ],
+    ids=['anisotropic', 'isotropic', 'isotropic in-plane and separate', 'isotropic 3D'],
+)
+def test_denoising_grouped_dims(
+    regularization_dim: list[int | tuple[int, ...]], weight: float | list[float], shrinkage: float
+) -> None:
+    """The magnitude of a single complex voxel is reduced by half of the penalty of a unit voxel."""
+    image = torch.full((1, 1, 1), 1.2 + 1.6j)
+    result = total_variation_denoising(image, regularization_dim, weight, max_iterations=200)
+    # min |x-y|² + shrinkage * |x|, as all differences are -x with zero padding.
+    torch.testing.assert_close(result, image * (1 - shrinkage / 4))
 
 
 def test_denoising_two_pixel_solution() -> None:
