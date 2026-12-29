@@ -485,8 +485,11 @@ class GridSamplingOp(LinearOperator):
                 return self(grid)[0]
             border = copy(self)
             border.padding_mode = 'border'
-            (inside,) = self(torch.ones_like(grid))
-            return torch.where(inside < 0.5, 1e3, border(grid)[0])
+            # Points that a previous composition moved outside do not contribute to the interpolation
+            valid = (grid < 500).to(grid)
+            (inside,) = self(valid)
+            coordinates = border(grid * valid)[0] / border(valid)[0].clamp_min(1e-3)
+            return torch.where(inside < 0.5, 1e3, coordinates)
 
         if dim == dim_other:
             if self.input_shape.zyx[-dim:] != other.grid.shape[-dim - 1 : -1]:
