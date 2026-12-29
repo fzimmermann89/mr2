@@ -120,7 +120,7 @@ def test_lbfgs_callback() -> None:
     def callback(status: LBFGSStatus) -> None:
         objectives.append(status.residual)
         assert status.iteration_number == len(objectives)
-        torch.testing.assert_close(status.residual, rosenbrock(*status.solution)[0])
+        torch.testing.assert_close(status.objective_value, rosenbrock(*status.solution)[0])
 
     initial = (torch.tensor([0.8]), torch.tensor([1.2]))
     without_callback = lbfgs(objective, initial, learning_rate=8.0, max_iterations=10, max_evaluations=12)

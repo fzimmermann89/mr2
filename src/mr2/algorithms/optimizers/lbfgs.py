@@ -19,6 +19,11 @@ class LBFGSStatus(OptimizerStatus):
     residual: torch.Tensor
     """Residual of the current estimate."""
 
+    @property
+    def objective_value(self) -> torch.Tensor:
+        """Objective at the current solution."""
+        return self.residual
+
 
 def lbfgs(
     f: OperatorType | Callable[[Unpack[tuple[torch.Tensor, ...]]], tuple[torch.Tensor]],

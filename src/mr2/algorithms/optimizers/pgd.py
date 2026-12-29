@@ -21,6 +21,11 @@ class PGDStatus(OptimizerStatus):
     stepsize: float | torch.Tensor
     objective: Callable[..., torch.Tensor]
 
+    @property
+    def objective_value(self) -> torch.Tensor:
+        """Objective at the current solution, calculated on access."""
+        return self.objective(*self.solution)
+
 
 def pgd(
     f: Operator[torch.Tensor, tuple[torch.Tensor]] | Operator[Unpack[tuple[torch.Tensor, ...]], tuple[torch.Tensor]],

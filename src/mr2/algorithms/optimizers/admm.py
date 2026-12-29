@@ -65,6 +65,11 @@ class ADMMLinearStatus(OptimizerStatus):
     z: tuple[torch.Tensor, ...]
     u: tuple[torch.Tensor, ...]
 
+    @property
+    def objective_value(self) -> torch.Tensor:
+        """Objective at the current solution, calculated on access."""
+        return self.objective(*self.solution)
+
 
 @dataclass
 class ADMML2Status(OptimizerStatus):
@@ -102,6 +107,13 @@ class ADMML2Status(OptimizerStatus):
     primal_residual: tuple[torch.Tensor, ...]
     dual_residual: tuple[torch.Tensor, ...]
     data_fidelity: Callable[[], torch.Tensor]
+
+    @property
+    def objective_value(self) -> torch.Tensor | None:
+        """Objective at the current solution, calculated on access. `None` if the regularizer is not a functional."""
+        if self.objective is None:
+            return None
+        return self.objective(*self.solution)
 
 
 def admm_linear(

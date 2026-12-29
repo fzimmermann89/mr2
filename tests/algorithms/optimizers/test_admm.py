@@ -104,7 +104,7 @@ def test_admm_linear_callback_early_stop() -> None:
             admm_status.solution[0],
             admm_status.z,
             admm_status.u,
-            admm_status.objective(*admm_status.solution),
+            admm_status.objective_value,
         )
         callback_count += 1
         return False
@@ -131,14 +131,13 @@ def test_admm_l2_callback_early_stop() -> None:
     callback_count = 0
 
     def callback(admm_status: ADMML2Status):
-        assert admm_status.objective is not None
         nonlocal callback_count
         _, _, _, _, _ = (
             admm_status.iteration_number,
             admm_status.solution[0],
             admm_status.z,
             admm_status.u,
-            admm_status.objective(*admm_status.solution),
+            admm_status.objective_value,
         )
         callback_count += 1
         return False
@@ -452,7 +451,7 @@ def test_block_updates_and_residuals(dtype: torch.dtype) -> None:
         torch.testing.assert_close(torch.stack(status.dual_residual), dual)
         torch.testing.assert_close(torch.stack(status.u), u)
         torch.testing.assert_close(status.data_fidelity(), 0.5 * (x - data).abs().square().sum())
-        assert status.objective is None
+        assert status.objective_value is None
         z = z_new
     assert len(statuses) == 2
     torch.testing.assert_close(torch.stack(result), x)
@@ -481,8 +480,8 @@ def test_transformed_l1_residual_stopping(as_callable: bool) -> None:
     assert 1 < len(statuses) < 256
     status = statuses[-1]
     assert (status.objective is None) is as_callable
-    if status.objective is not None:
-        torch.testing.assert_close(status.objective(result), 0.5 * (result - data).square().sum() + g(2 * result)[0])
+    if status.objective_value is not None:
+        torch.testing.assert_close(status.objective_value, 0.5 * (result - data).square().sum() + g(2 * result)[0])
 
 
 def test_solution_stopping_compatibility() -> None:
