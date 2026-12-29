@@ -365,8 +365,9 @@ def system_rf_matrix(
     if parameters.relative_b1 is not None:
         if parameters.relative_b1.is_complex():
             phase = phase + parameters.relative_b1.angle().to(phase)
-
-        amp = amp * parameters.relative_b1.abs().to(amp)
+            amp = amp * parameters.relative_b1.abs().to(amp)
+        else:
+            amp = amp * parameters.relative_b1.to(amp)
 
     if parameters.chemical_shift is not None:
         shift = parameters.chemical_shift.to(m0)
@@ -839,7 +840,8 @@ class SliceSelectiveRFBlock(BMCBlock):
 
         # Each isochromat has its own pulse and is treated as an additional batch dimension.
         parameters = parameters._unsqueeze_isochromats(n_iso)
-        batch_ndim = max(parameters.ndim - 1, state.ndim - 2)
+        pulse = (self._block.rf_amplitude, self._block.rf_phase, self._block.rf_frequency, self._block.dt)
+        batch_ndim = max(parameters.ndim - 1, state.ndim - 2, *(x.ndim for x in pulse))
 
         def unsqueeze_isochromats(x: torch.Tensor) -> torch.Tensor:
             # (time, ...) -> (time, ..., isochromats)

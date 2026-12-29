@@ -436,6 +436,30 @@ def test_slice_selective_rf_block_preserves_complex_relative_b1_phase() -> None:
     torch.testing.assert_close(profile_state, rf_state)
 
 
+@pytest.mark.parametrize('n_batch', [3, 5])  # 5 is also the number of isochromats
+def test_slice_selective_rf_block_batched_pulse(n_batch: int) -> None:
+    """A batch of pulses matches separate pulses, and a negative B1 matches a negative amplitude."""
+    parameters = Parameters(
+        equilibrium_magnetization=torch.tensor([1.0]),
+        t1=torch.tensor([1.2]),
+        t2=torch.tensor([0.08]),
+        exchange_rate=torch.tensor([[0.0]]),
+        chemical_shift=torch.tensor([0.0]),
+    )
+    state = initial_state(parameters).expand(5, -1, -1)
+    positions = SpatialDimension(torch.linspace(-2e-3, 2e-3, 5), torch.zeros(1), torch.zeros(1))
+    amplitude = torch.linspace(100.0, 400.0, 2 * n_batch).reshape(2, n_batch)
+
+    def simulate(amplitude: torch.Tensor) -> torch.Tensor:
+        return SliceSelectiveRFBlock(amplitude, SliceGaussian(3e-3), positions, dt=5e-4)(parameters, state)[0]
+
+    expected = torch.stack([simulate(a) for a in amplitude.unbind(-1)])
+    torch.testing.assert_close(simulate(amplitude), expected)
+    expected = simulate(-amplitude)
+    parameters.relative_b1 = torch.tensor(-1.0)
+    torch.testing.assert_close(simulate(amplitude), expected)
+
+
 def test_slice_selective_rf_block_preserves_isochromat_relative_b1_phase() -> None:
     """Test that slice-selective RF aligns isochromat-wise complex B1 correctly."""
     phase = torch.linspace(0.0, torch.pi / 4, 5)
