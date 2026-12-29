@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from typing import Literal
 
 import torch
 
@@ -54,7 +55,7 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
         fourier_op: LinearOperator | None = None,
         csm: Callable | CsmData | SensitivityOp | None = CsmData.from_idata_walsh,
         noise: KNoise | None = None,
-        dcf: DcfData | DensityCompensationOp | None = None,
+        dcf: DcfData | DensityCompensationOp | Literal['voronoi', 'pipe'] | None = 'pipe',
         *,
         max_iterations: int = 100,
         tolerance: float = 0,
@@ -67,8 +68,7 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
         Parameters
         ----------
         kdata
-            KData. If `kdata` is provided and `fourier_op` or `dcf` are `None`, then `fourier_op` and `dcf` are
-            estimated based on `kdata`. Otherwise `fourier_op` and `dcf` are used as provided.
+            Used to estimate the `fourier_op`, `csm` and `dcf` if these are not provided.
         fourier_op
             Instance of the `~mr2.operators.FourierOp` used for reconstruction. If `None`, set up based on `kdata`.
         csm
@@ -81,8 +81,9 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
         noise
             KNoise used for prewhitening. If `None`, no prewhitening is performed
         dcf
-            K-space sampling density compensation. If `None`, set up based on `kdata`. The `dcf` is only used to
-            calculate a starting estimate for PDHG.
+            K-space sampling density compensation. If ``'voronoi'`` or ``'pipe'``, calculated from `kdata`.
+            Only used for the sensitivity maps and to calculate a starting estimate for PDHG.
+            If `None`, no compensation is performed and PDHG starts from zeros.
         max_iterations
             Maximum number of PDHG iterations
         tolerance

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Literal
 
 import torch
 
@@ -58,7 +59,7 @@ class RegularizedIterativeSENSEReconstruction(DirectReconstruction):
         fourier_op: LinearOperator | None = None,
         csm: Callable | CsmData | SensitivityOp | None = CsmData.from_idata_walsh,
         noise: KNoise | None = None,
-        dcf: DcfData | DensityCompensationOp | None = None,
+        dcf: DcfData | DensityCompensationOp | Literal['voronoi', 'pipe'] | None = 'pipe',
         *,
         n_iterations: int = 5,
         regularization_data: float | torch.Tensor | None = None,
@@ -70,8 +71,7 @@ class RegularizedIterativeSENSEReconstruction(DirectReconstruction):
         Parameters
         ----------
         kdata
-            If `kdata` is provided and `fourier_op` or `dcf` are `None`, then `fourier_op` and `dcf` are estimated
-            based on `kdata`. Otherwise `fourier_op` and `dcf` are used as provided.
+            Used to estimate the `fourier_op`, `csm` and `dcf` if these are not provided.
         fourier_op
             Instance of the `~mr2.operators.FourierOp` used for reconstruction.
             If `None`, set up based on `kdata`.
@@ -85,9 +85,9 @@ class RegularizedIterativeSENSEReconstruction(DirectReconstruction):
         noise
             Noise used for prewhitening. If `None`, no prewhitening is performed.
         dcf
-            K-space sampling density compensation. If `None`, set up based on `kdata`.
-            Used to obtain a the starting point for the CG algorithm as the scaled density compensated direct
-            reconstruction [FESSLER2010]_.
+            K-space sampling density compensation. If ``'voronoi'`` or ``'pipe'``, calculated from `kdata`.
+            Used for the sensitivity maps and to obtain the starting point for the CG algorithm as the scaled density
+            compensated direct reconstruction [FESSLER2010]_. If `None`, the CG algorithm starts from zeros.
         n_iterations
             Number of CG iterations.
         regularization_data

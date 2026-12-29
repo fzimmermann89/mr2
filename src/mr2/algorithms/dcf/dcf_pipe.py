@@ -2,13 +2,15 @@
 
 from collections.abc import Sequence
 from itertools import product
-from math import ceil, isfinite, prod
-from typing import cast
+from math import ceil, isfinite
+from typing import TypeAlias, cast
 
 import torch
 from pytorch_finufft.functional import finufft_type1, finufft_type2
 
 from mr2.utils.reshape import unsqueeze_at
+
+GridShape: TypeAlias = tuple[int] | tuple[int, int] | tuple[int, int, int]
 
 
 @torch.no_grad()
@@ -33,8 +35,7 @@ def dcf_pipe(
         singleton sample axes, for example `(directions, k1, k0)`.
     encoding_matrix
         Encoded matrix sizes in the same order as the coordinate directions.
-        Coordinates have period equal to these sizes. Every supplied direction
-        contributes to the normalization, including constant directions.
+        Coordinates have period equal to these sizes.
     n_iterations
         Number of reciprocal iterations, at least one.
     oversampling
@@ -45,9 +46,8 @@ def dcf_pipe(
     Returns
     -------
         Real weights shaped `(..., k2, k1, k0)`, on the input device and with its
-        dtype. Omitted singleton sample axes stay omitted. Each trajectory's
-        weights sum to the product of `encoding_matrix`. This normalization does
-        not estimate the volume of a partially sampled region.
+        dtype. Omitted singleton sample axes stay omitted. The samples of a fully
+        sampled Cartesian grid have a weight of one.
 
     Notes
     -----
@@ -69,10 +69,7 @@ def dcf_pipe(
     if traj.dtype not in (torch.float32, torch.float64) or not traj.isfinite().all() or traj.numel() == 0:
         raise ValueError('traj must contain finite float32 or float64 coordinates.')
 
-    grid_shape = cast(
-        tuple[int] | tuple[int, int] | tuple[int, int, int],
-        tuple(max(32, ceil(oversampling * size)) for size in sizes),
-    )
+    grid_shape = cast(GridShape, tuple(max(32, ceil(oversampling * size)) for size in sizes))
     output_shape = (*traj.shape[:-4], *traj.shape[-3:]) if traj.ndim >= 4 else traj.shape[1:]
     traj = unsqueeze_at(traj, dim=1, n=max(0, 4 - traj.ndim))
     batch_shape = traj.shape[:-4]
@@ -84,18 +81,27 @@ def dcf_pipe(
         options.update(allow_tol_too_small=1, showwarn=0)
     scale = traj.new_tensor([2 * torch.pi / size for size in sizes])[:, None]
     complex_dtype = torch.complex128 if traj.dtype == torch.float64 else torch.complex64
+
+    def overlap(points: torch.Tensor, weight: torch.Tensor, grid_shape: GridShape) -> torch.Tensor:
+        """Sum the weights of all samples close to each sample."""
+        grid = finufft_type1(points, weight.to(complex_dtype), grid_shape, isign=1, **options)
+        return finufft_type2(points, grid, isign=-1, **options).abs()
+
+    # The samples of a fully sampled Cartesian grid should have a weight of one. The kernel is separable.
+    normalization = 1.0
+    for size, n_grid in zip(sizes, grid_shape, strict=True):
+        cartesian = 2 * torch.pi * torch.arange(size).to(traj)[None] / size - torch.pi
+        normalization *= overlap(cartesian, torch.ones_like(cartesian[0]), (n_grid,)).mean().item()
+
     results = []
     for index in product(*(range(size) for size in batch_shape)):
         # FINUFFT takes one point list per geometry, with all sample axes combined.
         points = traj[index].flatten(1) * scale
         points = ((points + torch.pi).remainder(2 * torch.pi) - torch.pi).contiguous()
-        values = torch.ones(points.shape[-1], dtype=complex_dtype, device=traj.device)
-        weight = values.real
+        weight = torch.ones_like(points[0])
         for _ in range(n_iterations):
-            grid = finufft_type1(points, values, grid_shape, isign=1, **options)
-            denominator = finufft_type2(points, grid, isign=-1, **options).abs()
-            weight.div_(denominator.clamp_min(torch.finfo(weight.dtype).tiny))
-        weight.mul_(prod(sizes) / weight.sum())
+            weight = weight / overlap(points, weight, grid_shape).clamp_min(torch.finfo(weight.dtype).tiny)
+        weight = weight * normalization
         if not (weight.isfinite() & (weight > 0)).all():
             raise RuntimeError('Pipe density compensation did not produce finite positive weights.')
         results.append(weight.reshape(sample_shape))

@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from math import prod
+from typing import Literal
 
 import torch
 from torch.nn.functional import normalize
@@ -42,7 +43,7 @@ class GaussianSplatReconstruction(DirectReconstruction):
         fourier_op: LinearOperator | None = None,
         csm: Callable[[IData], CsmData] | CsmData | SensitivityOp | None = CsmData.from_idata_walsh,
         noise: KNoise | None = None,
-        dcf: DcfData | DensityCompensationOp | None = None,
+        dcf: DcfData | DensityCompensationOp | Literal['voronoi', 'pipe'] | None = 'pipe',
         *,
         analytic: bool = False,
         n_gaussians: int = 512,
@@ -67,7 +68,8 @@ class GaussianSplatReconstruction(DirectReconstruction):
         noise
             Noise data for prewhitening.
         dcf
-            Density compensation used only for initialization.
+            Density compensation used only for initialization. If ``'voronoi'`` or ``'pipe'``, calculated from `kdata`.
+            If `None`, no compensation is performed.
         analytic
             Evaluate `~mr2.operators.GaussianSplatKSpaceOp` on a separable trajectory.
             Render the fitted spectrum on the full encoding grid with an inverse FFT.

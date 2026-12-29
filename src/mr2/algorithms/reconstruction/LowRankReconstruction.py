@@ -2,6 +2,7 @@
 
 import math
 from collections.abc import Callable, Sequence
+from typing import Literal
 
 import torch
 
@@ -51,7 +52,7 @@ class LowRankReconstruction(DirectReconstruction):
         fourier_op: LinearOperator | None = None,
         csm: Callable[[IData], CsmData] | CsmData | SensitivityOp | None = CsmData.from_idata_walsh,
         noise: KNoise | None = None,
-        dcf: DcfData | DensityCompensationOp | None = None,
+        dcf: DcfData | DensityCompensationOp | Literal['voronoi', 'pipe'] | None = 'pipe',
         *,
         series_dim: int,
         regularization_weight: float,
@@ -75,6 +76,7 @@ class LowRankReconstruction(DirectReconstruction):
             Noise for prewhitening data and coil sensitivities. Supply explicit maps in the original coil basis.
         dcf
             Density compensation for the scaled initial reconstruction and sensitivity estimation only.
+            If ``'voronoi'`` or ``'pipe'``, calculated from `kdata`.
             Without density compensation, PDHG starts from zeros.
         series_dim
             Positive or negative image axis indexing frames, contrasts or echoes.
