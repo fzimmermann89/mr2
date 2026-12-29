@@ -62,6 +62,10 @@ def _interp_along_axis(x: torch.Tensor, xp: torch.Tensor, fp: torch.Tensor, axis
     if n_samples != len(xp):
         raise ValueError(f'Length mismatch: xp has length {len(xp)}, but fp.shape[{axis}] = {n_samples}.')
 
+    if n_samples == 1:
+        shape = torch.broadcast_shapes(x.shape, fp.shape[:axis])
+        return fp.squeeze(axis).expand((*shape, *fp.shape[axis + 1 :]))
+
     idx, weight = _interpolation_bracket(x, xp, fp.dtype)
 
     context_shape = torch.broadcast_shapes(x.shape, fp.shape[:axis])

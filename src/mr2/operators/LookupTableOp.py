@@ -146,7 +146,7 @@ class LookupTableOp(Operator[Unpack[Tin], tuple[torch.Tensor,]]):
         if scale_flat is not None:
             result_flat = unsqueeze_right(scale_flat, self._value_ndim) * result_flat
 
-        result = result_flat.reshape(*batch_shape, *self._value_shape)
+        result = result_flat.reshape(batch_shape + self._value_shape)
         if self._value_ndim:
             result = torch.moveaxis(
                 result,
