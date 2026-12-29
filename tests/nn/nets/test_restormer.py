@@ -5,7 +5,7 @@ from typing import cast
 import pytest
 import torch
 from mr2.nn.LayerNorm import LayerNorm
-from mr2.nn.nets.Restormer import Restormer, RestormerBlock
+from mr2.nn.nets.Restormer import GDFN, Restormer, RestormerBlock
 
 
 def test_restormer_block_normalization() -> None:
@@ -47,6 +47,14 @@ def test_restormer_forward(torch_compile: bool, device: str) -> None:
         restormer = cast(Restormer, torch.compile(restormer))
     y = restormer(x, cond=cond)
     assert y.shape == (1, 1, 16, 16)
+
+
+def test_gdfn_hooks() -> None:
+    """Hooks registered on the feed-forward network are called."""
+    network, outputs = GDFN(1, 8, 2), []
+    network.register_forward_hook(lambda _module, _input, output: outputs.append(output))
+    output = network(torch.zeros(1, 8, 16))
+    assert outputs[0] is output
 
 
 def test_restormer_backward() -> None:

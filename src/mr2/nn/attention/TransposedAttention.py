@@ -70,8 +70,10 @@ class TransposedAttention(Module):
         """Apply transposed attention."""
         qkv = self.qkv_dwconv(self.to_qkv(x))
         q, k, v = rearrange(qkv, 'b (qkv heads channels) ... -> qkv b heads channels (...)', heads=self.n_heads, qkv=3)
-        q = torch.nn.functional.normalize(q, dim=-1) * self.temperature
-        k = torch.nn.functional.normalize(k, dim=-1)
+        # The default epsilon (1e-12) rounds to zero in float16.
+        eps = max(1e-12, torch.finfo(q.dtype).tiny)
+        q = torch.nn.functional.normalize(q, dim=-1, eps=eps) * self.temperature
+        k = torch.nn.functional.normalize(k, dim=-1, eps=eps)
         attention = torch.softmax(q @ k.transpose(-2, -1), dim=-1)
         out = rearrange(attention @ v, 'b heads channels points -> b (heads channels) points').unflatten(
             -1, x.shape[2:]

@@ -71,3 +71,10 @@ def test_transposed_attention_invalid_heads(n_channels_in: int, n_heads: int, me
     """Invalid head configurations raise a clear error."""
     with pytest.raises(ValueError, match=message):
         TransposedAttention(n_dim=2, n_channels_in=n_channels_in, n_channels_out=8, n_heads=n_heads)
+
+
+@pytest.mark.cuda
+def test_transposed_attention_half_precision_zeros() -> None:
+    """Channels without signal do not result in NaN in half precision."""
+    attention = TransposedAttention(n_dim=1, n_channels_in=8, n_channels_out=8, n_heads=2).half().cuda()
+    assert attention(torch.zeros(1, 8, 16, dtype=torch.float16, device='cuda')).isfinite().all()

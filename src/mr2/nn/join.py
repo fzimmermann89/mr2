@@ -63,7 +63,7 @@ class Concat(Module):
 
     def forward(self, *xs: torch.Tensor) -> torch.Tensor:
         """Concatenate input tensors."""
-        xs = _fix_shapes(xs, self.mode, dim=[i for i in range(max(x.ndim for x in xs)) if i != self.dim])
+        xs = _fix_shapes(xs, self.mode, dim=[i for i in range(xs[0].ndim) if i != self.dim % xs[0].ndim])
         return torch.cat(xs, dim=self.dim)
 
     def __call__(self, *xs: torch.Tensor) -> torch.Tensor:
