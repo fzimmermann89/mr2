@@ -6,8 +6,7 @@ import torch
 from torch.nn import Module, Parameter
 
 from mr2.data.KData import KData
-from mr2.operators.FourierOp import FourierOp
-from mr2.operators.IdentityOp import IdentityOp
+from mr2.operators.FourierOp import FourierGramOp, FourierOp
 
 
 class AnalyticCartesianDC(Module):
@@ -16,9 +15,9 @@ class AnalyticCartesianDC(Module):
     Solves the following problem:
     :math:`\min_x \|Ax - k\|_2^2 + \lambda \|x-p\|_2^2`
     where :math:`A` is the acquisition operator and :math:`k` is the data, :math:`\lambda` is the regularization
-    parameter and :math:`p` is the regularization image/prior analytically. :math:`A^H A` has to be diagonal. This is a
-    special case for a Cartesian acquisition without coil sensitivity weighting. This can be used for either single-coil
-    data or to apply data consistency to each coil image [NOSENSE]_.
+    parameter and :math:`p` is the regularization image/prior analytically. :math:`A^H A` has to be an
+    orthogonal projection. This is a special case for a Cartesian acquisition without coil sensitivity weighting. This
+    can be used for either single-coil data or to apply data consistency to each coil image [NOSENSE]_.
 
     References
     ----------
@@ -90,12 +89,14 @@ class AnalyticCartesianDC(Module):
         if not isinstance(fourier_op, FourierOp) or fourier_op._nufft_dims or fourier_op._fast_fourier_op is None:
             raise ValueError('Only Cartesian acquisitions are supported')
 
-        data_ = data.data if isinstance(data, KData) else data
-        fft_op = fourier_op._fast_fourier_op
-        sampling_op = fourier_op._cart_sampling_op if fourier_op._cart_sampling_op is not None else IdentityOp()
-        (zero_filled,) = sampling_op.adjoint(data_)
-        (k_pred,) = fft_op(image)
-        regularization_weight = self.log_weight.exp()
-        (k,) = sampling_op.gram((zero_filled - k_pred) / (1 + regularization_weight))
-        (delta,) = fft_op.H(k)
-        return image + delta
+        gram = fourier_op.gram
+        assert isinstance(gram, FourierGramOp)
+        assert gram.fast_fourier_gram is not None
+        if not gram.fast_fourier_gram.is_projection:
+            raise ValueError(
+                'The closed form solution requires that each k-space point is acquired at most once '
+                'and that there is no undersampling along oversampled dimensions.'
+            )
+
+        (zero_filled,) = fourier_op.H(data.data if isinstance(data, KData) else data)
+        return image + (zero_filled - gram(image)[0]) / (1 + self.log_weight.exp())
