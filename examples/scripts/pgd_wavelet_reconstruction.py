@@ -211,9 +211,7 @@ op_norm = acquisition_operator.operator_norm(
     initial_value=torch.randn_like(initial_values[0]), dim=(-2, -1), max_iterations=36
 ).item()
 
-# define step size with a security factor to ensure to
-# have stepsize $t \in (0, L(f))$, where $L(f)=1/\|\tilde{A}\|_2^2)$ is
-# the Lipschitz constant of the functional $f$
+# The gradient has Lipschitz constant $L = \|\tilde{A}\|_2^2$. Choose a step just below $1/L$.
 stepsize = 0.9 * (1 / op_norm**2)
 
 (img_wave_pgd_24,) = mr2.algorithms.optimizers.pgd(
@@ -231,12 +229,9 @@ stepsize = 0.9 * (1 / op_norm**2)
 
 # %% [markdown]
 # ```{note}
-# When defining the functional $f$ with the argument `divide_b_n=True`, one needs to be careful when setting
-# the stepsize to be used in FISTA. The reason is that the Lipschitz-constant of the gradient of the functional
-# $f_N(\tilde{x}) = 1/(2N)\,\|\tilde{A}\tilde{x} - y\|_2^2$, where $y\in\mathbb{C}^N$, is no longer given
-# by the squared operator norm of $\tilde{A}$, but rather by the squared operator norm of the scaled
-# operator $1/N \cdot \tilde{A}$. Thus, the Lipschitz constant $L(\nabla f_N)$ must be appropriately scaled,
-# i.e. $L(\nabla f_N) = N \cdot L( \nabla f)$.
+# If the data term is normalized by the number of samples, $f_N = f/N$, so
+# $L(\nabla f_N) = \|\tilde A\|_2^2/N$. Multiply the step size by $N$.
+# To keep the same minimizer, divide the regularization weight by $N$ as well.
 # ```
 
 

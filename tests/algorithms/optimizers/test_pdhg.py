@@ -5,6 +5,7 @@ import torch
 from mr2.algorithms.optimizers import pdhg
 from mr2.algorithms.optimizers.pdhg import PDHGStatus
 from mr2.operators import (
+    EinsumOp,
     FastFourierOp,
     IdentityOp,
     LinearOperatorMatrix,
@@ -398,3 +399,44 @@ def test_pdhg_stopping_after_one_iteration() -> None:
         max_iterations=max_iterations,
         callback=callback,
     )
+
+
+@pytest.mark.parametrize('target', [None, torch.arange(8, dtype=torch.float64) + 1j])
+def test_pdhg_least_squares(target: torch.Tensor | None) -> None:
+    """The iterates with the gram match PDHG with the operator, which is used for elementwise weights."""
+    rng = RandomGenerator(seed=0)
+    a, b, c = (EinsumOp(rng.complex128_tensor((n, 5))) for n in (8, 6, 6))
+    initial = rng.complex128_tensor(5), rng.complex128_tensor(5)
+    scale, stepsize = torch.tensor([0.3, 0.1], dtype=torch.float64)
+
+    def run(weight: torch.Tensor) -> list[torch.Tensor]:
+        statuses: list[PDHGStatus] = []
+        pdhg(
+            f=scale * L2NormSquared(target, weight) | 0.1 * L1NormViewAsReal(),
+            g=None,
+            operator=LinearOperatorMatrix(((a, ZeroOp()), (b, c))),
+            initial_values=initial,
+            max_iterations=10,
+            primal_stepsize=stepsize,
+            dual_stepsize=stepsize,
+            callback=statuses.append,
+        )
+        return [x for s in statuses for x in (*s.solution, s.objective(*s.solution))]
+
+    weight = torch.tensor(2.0, dtype=torch.float64)
+    torch.testing.assert_close(run(weight), run(weight.expand(8)), atol=1e-12, rtol=1e-12)
+
+
+def test_pdhg_defaults_multiple_inputs() -> None:
+    """Missing arguments are the identity and zero for all inputs. The result has the dtype of the data."""
+    data = torch.tensor([3.0 + 3j, 6.0 + 6j])
+    result = pdhg(
+        L2NormSquared(target=data) | L2NormSquared(target=2 * data),
+        None,
+        None,
+        (torch.zeros(2), torch.zeros(2)),
+        primal_stepsize=0.5,
+        dual_stepsize=0.5,
+        max_iterations=100,
+    )
+    torch.testing.assert_close(result, (data, 2 * data))

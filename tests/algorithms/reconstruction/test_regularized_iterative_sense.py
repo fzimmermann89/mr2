@@ -4,7 +4,7 @@ import pytest
 import torch
 from mr2.algorithms.reconstruction import RegularizedIterativeSENSEReconstruction
 from mr2.data import CsmData, DcfData, KData
-from mr2.operators import FiniteDifferenceOp, FourierOp, IdentityOp
+from mr2.operators import DensityCompensationOp, FastFourierOp, FiniteDifferenceOp, FourierOp, IdentityOp, MultiBandOp
 from mr2.utils import RandomGenerator
 
 
@@ -119,6 +119,18 @@ def test_regularized_iterative_sense_parameter_prior(cartesian_kdata: KData, dev
     reconstruction(cartesian_kdata.to(device)).data.real.mean().backward()
     assert prior.grad is not None
     torch.testing.assert_close(prior.grad, torch.tensor(1 / 3, device=device), rtol=1e-5, atol=1e-5)
+
+
+def test_regularized_iterative_sense_initial_value_multi_band() -> None:
+    """The initial value of simultaneously acquired slices fits the data."""
+    data = RandomGenerator(0).complex64_tensor((2, 1, 1, 6, 8))
+    acquisition = MultiBandOp.from_caipi(torch.zeros(1, 1, 1, 1, 1), 2, 1) @ FastFourierOp(dim=(-2, -1))
+    reconstruction = RegularizedIterativeSENSEReconstruction(
+        fourier_op=acquisition, csm=None, dcf=DensityCompensationOp(torch.tensor(1.0))
+    )
+    initial = reconstruction._iterative_initial_value(acquisition, data)
+    assert initial.shape == (2, 2, 1, 1, 6, 8)
+    torch.testing.assert_close(acquisition(initial)[0], data)
 
 
 @pytest.mark.cuda
