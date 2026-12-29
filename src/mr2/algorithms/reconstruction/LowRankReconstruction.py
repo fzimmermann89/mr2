@@ -142,11 +142,10 @@ class LowRankReconstruction(DirectReconstruction):
             kdata = prewhiten_kspace(kdata, self.noise)
         acquisition = self.fourier_op @ self.csm_op if self.csm_op is not None else self.fourier_op
         initial = self._iterative_initial_value(acquisition, kdata.data)
-        fidelity = 0.5 * L2NormSquared(target=kdata.data)
         weight = initial.real.new_tensor(self.regularization_weight)
         penalty = NuclearNorm(weight=weight).to(initial.device)
         (image,) = pdhg(
-            f=fidelity | penalty,
+            f=0.5 * L2NormSquared(target=kdata.data) | penalty,
             g=None,
             operator=acquisition % self._regularization_operator(initial.shape),
             initial_values=(initial,),

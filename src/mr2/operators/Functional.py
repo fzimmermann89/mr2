@@ -289,4 +289,7 @@ class ScaledProximableFunctional(ProximableFunctional):
         throw_if_negative_or_complex(
             self.scale, 'For prox_convex_conj to be defined, the scaling factor must be real and non-negative'
         )
-        return (self.scale * self.functional.prox_convex_conj(x / self.scale, sigma / self.scale)[0],)
+        # The convex conjugate of the zero functional is only finite at zero. Any positive scale avoids 0 / 0.
+        scale = torch.where(self.scale == 0, 1, self.scale)
+        (result,) = self.functional.prox_convex_conj(x / scale, sigma / scale)
+        return (self.scale * result,)

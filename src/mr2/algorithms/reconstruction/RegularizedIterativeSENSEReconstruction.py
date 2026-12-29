@@ -140,10 +140,14 @@ class RegularizedIterativeSENSEReconstruction(DirectReconstruction):
         (right_hand_side,) = acquisition_model.H(kdata.data)
 
         if not torch.all(self.regularization_weight == 0):
-            operator = operator + self.regularization_weight * self.regularization_op.gram
+            if self.regularization_weight.ndim == 0:
+                operator = operator + self.regularization_weight * self.regularization_op.gram
+            else:
+                weighted_regularization_op = self.regularization_weight * self.regularization_op
+                operator = operator + self.regularization_op.H @ weighted_regularization_op
             if self.regularization_data is not None:
-                (prior,) = self.regularization_op.H(self.regularization_data)
-                right_hand_side = right_hand_side + self.regularization_weight * prior
+                (prior,) = self.regularization_op.H(self.regularization_weight * self.regularization_data)
+                right_hand_side = right_hand_side + prior
 
         initial_value = self._iterative_initial_value(acquisition_model, kdata.data, right_hand_side)
         (img_tensor,) = cg(

@@ -15,7 +15,6 @@ from mr2.data.DcfData import DcfData
 from mr2.data.IData import IData
 from mr2.data.KData import KData
 from mr2.data.KNoise import KNoise
-from mr2.operators import LinearOperatorMatrix, ProximableFunctionalSeparableSum
 from mr2.operators.DensityCompensationOp import DensityCompensationOp
 from mr2.operators.FiniteDifferenceOp import FiniteDifferenceOp
 from mr2.operators.functionals import L1NormViewAsReal, L2NormSquared
@@ -27,7 +26,7 @@ from mr2.utils import normalize_index, unsqueeze_right
 class TotalVariationRegularizedReconstruction(DirectReconstruction):
     r"""TV-regularized reconstruction.
 
-    This algorithm solves the problem :math:`min_x \frac{1}{2}||Ax - y||_2^2 + \sum_i l_i ||\nabla_i x||_1`
+    This algorithm solves the problem :math:`min_x ||Ax - y||_2^2 + \sum_i l_i ||\nabla_i x||_1`
     by using the PDHG-algorithm. :math:`A` is the acquisition model (coil sensitivity maps, Fourier operator,
     k-space sampling), :math:`y` is the acquired k-space data, :math:`l_i` are the strengths of the regularization
     along the different dimensions and :math:`\nabla_i` is the finite difference operator applied to :math:`x` along
@@ -115,7 +114,7 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
             raise ValueError('Repeated values are not allowed in regularization_dim')
         self.regularization_dim = regularization_dim
 
-        if isinstance(regularization_weight, float):
+        if isinstance(regularization_weight, int | float):
             regularization_weight = [regularization_weight] * len(regularization_dim)
         if len(regularization_dim) != len(regularization_weight):
             raise ValueError('Regularization dimensions and weights must have the same length')
@@ -141,16 +140,12 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
             kdata = prewhiten_kspace(kdata, self.noise)
 
         acquisition_operator = self.fourier_op @ self.csm_op if self.csm_op is not None else self.fourier_op
-        l2_norm_squared = L2NormSquared(target=kdata.data)
 
         nabla_operator = FiniteDifferenceOp(dim=regularization_dim, mode='forward')
         l1_norm = L1NormViewAsReal(
             weight=unsqueeze_right(self.regularization_weight.to(kdata.data.device), kdata.data.ndim)
         )
-        operator = LinearOperatorMatrix(((acquisition_operator,), (nabla_operator,)))
-
         (right_hand_side,) = acquisition_operator.H(kdata.data)
-
         initial_value = self._iterative_initial_value(acquisition_operator, kdata.data, right_hand_side)
 
         (initial_value,) = cg(
@@ -162,9 +157,9 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
         )
 
         (img_tensor,) = pdhg(
-            f=ProximableFunctionalSeparableSum(l2_norm_squared, l1_norm),
+            f=L2NormSquared(target=kdata.data) | l1_norm,
             g=None,
-            operator=operator,
+            operator=acquisition_operator % nabla_operator,
             initial_values=(initial_value,),
             max_iterations=self.max_iterations,
             tolerance=self.tolerance,

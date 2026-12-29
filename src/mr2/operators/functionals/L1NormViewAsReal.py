@@ -63,7 +63,7 @@ class L1NormViewAsReal(ElementaryProximableFunctional):
         elif diff.is_complex():
             value = (self.weight * diff.real).abs() + (self.weight * diff.imag).abs()
         else:
-            value = (self.weight * diff).abs()
+            value = (self.weight.real * diff).abs()
 
         if self.divide_by_n:
             return (torch.mean(value, dim=self.dim, keepdim=self.keepdim),)
@@ -97,3 +97,15 @@ class L1NormViewAsReal(ElementaryProximableFunctional):
         out = out + self.target
         out = out.to(torch.result_type(threshold, out))
         return (out,)
+
+    def prox_convex_conj(self, x: torch.Tensor, sigma: torch.Tensor | float = 1.0) -> tuple[torch.Tensor]:
+        """Project the shifted real and imaginary parts onto their respective intervals."""
+        throw_if_negative_or_complex(sigma)
+        shifted = x - sigma * self.target
+        weight = self._divide_by_n(self.weight, torch.broadcast_shapes(shifted.shape, self.weight.shape)).to(x.device)
+        radius = weight.real.abs()
+        real = shifted.real.clamp(-radius, radius)
+        if not shifted.is_complex():
+            return (real,)
+        imag_radius = weight.imag.abs() if weight.is_complex() else radius
+        return (torch.complex(real, shifted.imag.clamp(-imag_radius, imag_radius)),)
