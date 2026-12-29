@@ -154,3 +154,10 @@ def test_transient_steady_state_cuda(
     (signal,) = model(m0, t1, flip_angle)
     assert signal.is_cpu
     assert signal.isfinite().all()
+
+
+def test_transient_steady_state_broadcasting() -> None:
+    """The dimension of the signal is determined by all parameters and not only by m0."""
+    model = TransientSteadyStateWithPreparation(sampling_time=[0.1, 0.2, 0.3], repetition_time=0.005)
+    m0, t1, flip_angle = torch.tensor(1.0), torch.tensor([[0.5, 1.0]]), torch.tensor([[0.1], [0.2]])
+    torch.testing.assert_close(model(m0, t1, flip_angle), model(m0.expand(2, 2), t1, flip_angle))

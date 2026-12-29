@@ -159,3 +159,9 @@ def test_interp_left_right_fill() -> None:
     expected = torch.tensor([[0.0, 10.0, 15.0], [30.0, 40.0, 0.0]])
     result = interp(x, xp, fp, left=0.0, right=0.0)
     torch.testing.assert_close(result, expected)
+
+
+def test_interp_single_knot() -> None:
+    """A single sample is extrapolated as constant."""
+    result = interp(torch.arange(3.0), torch.tensor([1.0]), torch.tensor([5.0]))
+    torch.testing.assert_close(result, torch.full((3,), 5.0))

@@ -395,3 +395,20 @@ class TestDifferentiableDictionaryMatchOp:
         operator.append(m0.cuda(), t1.cuda())
         result = operator(y.cuda())
         assert all(tensor.is_cuda for tensor in result)
+
+
+@pytest.mark.parametrize('dtype', [torch.float64, torch.complex64])
+def test_differentiable_dictionary_matching_dtype(dtype: torch.dtype) -> None:
+    """Signals in a different precision and without voxel dimensions can be matched."""
+    model = InversionRecovery(torch.tensor([0.1, 0.5, 2.0]))
+    operator = DifferentiableDictionaryMatchOp(model, index_of_scaling_parameter=0)
+    operator.append(torch.ones(1), torch.linspace(0.5, 1.5, 11))
+    signal = model(torch.tensor([2.0]), torch.tensor([1.01]))[0].to(dtype).requires_grad_()
+    m0, t1 = operator(signal)
+    torch.testing.assert_close(m0.real, torch.tensor([2.0]), atol=1e-2, rtol=0, check_dtype=False)
+    torch.testing.assert_close(t1, torch.tensor([1.01]), atol=1e-3, rtol=0, check_dtype=False)
+    (gradient,) = torch.autograd.grad(t1.sum() + m0.abs().sum(), signal)
+    assert gradient.isfinite().all()
+
+    (single_m0, single_t1) = operator(signal[:, 0])
+    torch.testing.assert_close((single_m0, single_t1), (m0[0], t1[0]))

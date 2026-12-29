@@ -469,3 +469,29 @@ def test_epg_se_t1_rho_preparation() -> None:
     epg_signal = torch.stack(list(signals), dim=0)
 
     torch.testing.assert_close(epg_signal, analytical_signal, rtol=1e-3, atol=1e-3)
+
+
+def test_epg_t1_rho_shape() -> None:
+    """T1rho contributes to shape and dtype of the simulation."""
+    t1_rho = torch.tensor([0.01, 0.02], dtype=torch.float64)
+    parameters = Parameters(torch.tensor(1.0), torch.tensor(1.0), torch.tensor(0.1), t1_rho=t1_rho)
+    sequence = EPGSequence([T1RhoPrepBlock(0.01), RFBlock(torch.pi / 2, 0.0), AcquisitionBlock()])
+    _, (signal,) = sequence(parameters)
+    torch.testing.assert_close(signal.abs(), torch.exp(-0.01 / t1_rho), atol=1e-6, rtol=0)
+
+
+@pytest.mark.parametrize(('block', 'arguments'), [(FispBlock, (0.01, 0.02)), (TseBlock, (0.02,))])
+def test_epg_block_broadcasting(block: type, arguments: tuple[float, ...]) -> None:
+    """Broadcasted settings can be loaded from a state dict and single pulses have a duration."""
+    flip_angles = torch.tensor([0.1, 0.2, 0.3])
+    loaded = block(torch.zeros(3), 0.0, *arguments)
+    loaded.load_state_dict(block(flip_angles, 0.0, *arguments).state_dict())
+    torch.testing.assert_close(dict(loaded.named_buffers()), dict(block(flip_angles, 0.0, *arguments).named_buffers()))
+    torch.testing.assert_close(block(0.1, 0.0, *arguments).duration, block(flip_angles[:1], 0.0, *arguments).duration)
+    # A trainable flip angle can be updated after it has been broadcasted
+    flip_angle = torch.nn.Parameter(torch.tensor(0.25))
+    trainable = block(flip_angle, torch.zeros(3), *arguments)
+    with torch.no_grad():
+        flip_angle.fill_(0.75)
+    updated = trainable.flip_angles if isinstance(trainable, FispBlock) else trainable.refocusing_flip_angles
+    torch.testing.assert_close(updated, torch.full((3,), 0.75))

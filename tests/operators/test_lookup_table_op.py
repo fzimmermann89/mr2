@@ -155,3 +155,9 @@ def test_lookup_table_op_matches_iterative_interpolation(dtype: torch.dtype, n_a
     gradients = torch.autograd.grad(result, (*inputs, table), cotangent)
     expected_gradients = torch.autograd.grad(expected, (*inputs, table), cotangent)
     torch.testing.assert_close(gradients, expected_gradients, atol=2e-5, rtol=1e-5)
+
+
+def test_lookup_table_op_scalar() -> None:
+    """Scalar queries of a scalar function result in a scalar."""
+    operator = LookupTableOp(lambda x: (2 * x,), [(0.0, 1.0, 3)])
+    torch.testing.assert_close(operator(torch.tensor(0.25))[0], torch.tensor(0.5))
