@@ -767,6 +767,8 @@ class Dataclass:
             if field_name.startswith('_'):
                 continue
 
+            if isinstance(value, np.generic):
+                value = value.item()
             match value:
                 case None:
                     ds = group.create_dataset(field_name, data=h5py.Empty('f'))

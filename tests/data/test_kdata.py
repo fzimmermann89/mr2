@@ -9,6 +9,7 @@ from xml.etree import ElementTree as ET
 
 import h5py
 import ismrmrd
+import numpy as np
 import pytest
 import torch
 from einops import repeat
@@ -814,7 +815,7 @@ def test_KData_save_after_reading(ismrmrd_cart, tmp_path) -> None:
 
 @pytest.mark.parametrize(
     'trajectory',
-    [KTrajectoryRpe(angle=1.0), KTrajectoryPulseq('trajectory.seq', repeat_detection_tolerance=None)],
+    [KTrajectoryRpe(angle=np.deg2rad(10)), KTrajectoryPulseq('trajectory.seq', repeat_detection_tolerance=None)],
     ids=['rpe', 'pulseq'],
 )
 def test_KData_save_trajectory_calculator(consistently_shaped_kdata: KData, tmp_path, trajectory) -> None:
