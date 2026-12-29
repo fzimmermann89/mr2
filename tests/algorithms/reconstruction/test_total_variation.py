@@ -2,12 +2,13 @@
 
 import pytest
 import torch
+from mr2.algorithms.denoising import total_variation_denoising
 from mr2.algorithms.reconstruction import (
     RegularizedIterativeSENSEReconstruction,
     TotalVariationRegularizedReconstruction,
 )
 from mr2.data import CsmData, DcfData, KData
-from mr2.operators import FourierOp
+from mr2.operators import FourierOp, IdentityOp
 
 
 @pytest.mark.parametrize('iterations', [0, 2])
@@ -28,6 +29,21 @@ def test_total_variation_initialization(cartesian_kdata: KData, iterations: int)
         regularization_weight=0,
     )(cartesian_kdata)
     torch.testing.assert_close(reconstruction(cartesian_kdata).data, expected.data)
+
+
+@pytest.mark.parametrize('regularization_dim', [(-1, -2), ((-1, -2),), ((-1, -2), 0)])
+def test_total_variation_denoising(
+    cartesian_kdata: KData, regularization_dim: tuple[int | tuple[int, ...], ...]
+) -> None:
+    """With an identity acquisition model, the reconstruction is TV denoising."""
+    reconstruction = TotalVariationRegularizedReconstruction(
+        fourier_op=IdentityOp(),
+        csm=None,
+        regularization_dim=regularization_dim,
+        regularization_weight=0.2,
+    )
+    expected = total_variation_denoising(cartesian_kdata.data, regularization_dim, 0.2)
+    torch.testing.assert_close(reconstruction(cartesian_kdata).data, expected, atol=1e-3, rtol=1e-3)
 
 
 def test_total_variation_automatic(cartesian_kdata: KData) -> None:

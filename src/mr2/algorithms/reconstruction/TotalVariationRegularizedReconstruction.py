@@ -10,27 +10,27 @@ from mr2.algorithms.optimizers.cg import cg
 from mr2.algorithms.optimizers.pdhg import pdhg
 from mr2.algorithms.prewhiten_kspace import prewhiten_kspace
 from mr2.algorithms.reconstruction.DirectReconstruction import DirectReconstruction
+from mr2.algorithms.total_variation import total_variation
 from mr2.data.CsmData import CsmData
 from mr2.data.DcfData import DcfData
 from mr2.data.IData import IData
 from mr2.data.KData import KData
 from mr2.data.KNoise import KNoise
 from mr2.operators.DensityCompensationOp import DensityCompensationOp
-from mr2.operators.FiniteDifferenceOp import FiniteDifferenceOp
-from mr2.operators.functionals import L1NormViewAsReal, L2NormSquared
+from mr2.operators.functionals import L2NormSquared
 from mr2.operators.LinearOperator import LinearOperator
 from mr2.operators.SensitivityOp import SensitivityOp
-from mr2.utils import normalize_index, unsqueeze_right
 
 
 class TotalVariationRegularizedReconstruction(DirectReconstruction):
     r"""TV-regularized reconstruction.
 
-    This algorithm solves the problem :math:`min_x ||Ax - y||_2^2 + \sum_i l_i ||\nabla_i x||_1`
+    This algorithm solves the problem :math:`min_x ||Ax - y||_2^2 + \sum_i l_i ||\nabla_i x||_{2,1}`
     by using the PDHG-algorithm. :math:`A` is the acquisition model (coil sensitivity maps, Fourier operator,
     k-space sampling), :math:`y` is the acquired k-space data, :math:`l_i` are the strengths of the regularization
-    along the different dimensions and :math:`\nabla_i` is the finite difference operator applied to :math:`x` along
-    different dimensions :math:`i`.
+    terms and :math:`\nabla_i` is the finite difference operator applied to :math:`x` along the dimensions of term
+    :math:`i`. The norm :math:`||\cdot||_{2,1}` is the sum over all voxels of the magnitude of the complex
+    gradient vector. A term with several dimensions is isotropic: it does not favor edges along the axes.
     """
 
     max_iterations: int
@@ -42,11 +42,11 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
     initialization_iterations: int
     """Number of CG iterations used to initialize PDHG."""
 
-    regularization_dim: Sequence[int]
-    """Dimensions along which the total variation reguarization is applied :math:`i`."""
+    regularization_dim: Sequence[int | Sequence[int]]
+    """Dimensions of each regularization term :math:`i`."""
 
     regularization_weight: torch.Tensor
-    """Strengths of the regularization along different dimensions :math:`l_i`."""
+    """Strengths of the regularization terms :math:`l_i`."""
 
     def __init__(
         self,
@@ -59,7 +59,7 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
         max_iterations: int = 100,
         tolerance: float = 0,
         initialization_iterations: int = 5,
-        regularization_dim: Sequence[int],
+        regularization_dim: Sequence[int | Sequence[int]],
         regularization_weight: float | Sequence[float] | Sequence[torch.Tensor],
     ) -> None:
         """Initialize TotalVariationRegularizedReconstruction.
@@ -91,9 +91,12 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
             Number of unregularized CG iterations used to initialize PDHG. If DCF is available, the CG is initialized
             with the scaled density compensated direct reconstruction.
         regularization_dim
-            Dimensions along which the total variation reguarization is applied (:math:`i`).
+            Dimensions along which the total variation regularization is applied. Each entry is one term :math:`i`:
+            a single dimension, or a sequence of dimensions with isotropic regularization.
+            For example, ``[(-2, -1)]`` is isotropic in-plane, ``[-2, -1]`` is anisotropic, and ``[(-2, -1), 0]``
+            regularizes dimension 0 separately from the isotropic in-plane term.
         regularization_weight
-            Strengths of the regularization (:math:`l_i`). If a single values is given, it is applied to all dimensions.
+            Strengths of the regularization (:math:`l_i`). If a single value is given, it is applied to all terms.
             If a sequence is given, it must have the same length as `regularization_dim`.
 
         Raises
@@ -101,17 +104,12 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
         ValueError
             If the `kdata` and `fourier_op` are `None` or if `csm` is a `Callable` but `kdata` is `None`.
         ValueError
-            If `regularization_dim` contains repeated values.
-        ValueError
             If the length of `regularization_dim` and `regularization_weight` do not match
         """
         super().__init__(kdata, fourier_op, csm, noise, dcf)
         self.max_iterations = max_iterations
         self.tolerance = tolerance
         self.initialization_iterations = initialization_iterations
-
-        if len(regularization_dim) != len(set(regularization_dim)):
-            raise ValueError('Repeated values are not allowed in regularization_dim')
         self.regularization_dim = regularization_dim
 
         if isinstance(regularization_weight, int | float):
@@ -131,20 +129,20 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
         Returns
         -------
             the reconstruced image.
+
+        Raises
+        ------
+        ValueError
+            If `regularization_dim` contains repeated values.
         """
-        regularization_dim = tuple(normalize_index(kdata.ndim, idx) for idx in self.regularization_dim)
-        if len(regularization_dim) != len(set(regularization_dim)):
-            raise ValueError('Repeated values are not allowed in regularization_dim')
+        norms, nabla = total_variation(
+            kdata.ndim, self.regularization_dim, self.regularization_weight.to(kdata.data.device)
+        )
 
         if self.noise is not None:
             kdata = prewhiten_kspace(kdata, self.noise)
 
         acquisition_operator = self.fourier_op @ self.csm_op if self.csm_op is not None else self.fourier_op
-
-        nabla_operator = FiniteDifferenceOp(dim=regularization_dim, mode='forward')
-        l1_norm = L1NormViewAsReal(
-            weight=unsqueeze_right(self.regularization_weight.to(kdata.data.device), kdata.data.ndim)
-        )
         (right_hand_side,) = acquisition_operator.H(kdata.data)
         initial_value = self._iterative_initial_value(acquisition_operator, kdata.data, right_hand_side)
 
@@ -157,9 +155,9 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
         )
 
         (img_tensor,) = pdhg(
-            f=L2NormSquared(target=kdata.data) | l1_norm,
+            f=L2NormSquared(target=kdata.data) | norms,
             g=None,
-            operator=acquisition_operator % nabla_operator,
+            operator=acquisition_operator % nabla,
             initial_values=(initial_value,),
             max_iterations=self.max_iterations,
             tolerance=self.tolerance,
