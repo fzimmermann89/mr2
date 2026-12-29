@@ -5,7 +5,8 @@ import torch
 from mr2.algorithms.optimizers import pgd
 from mr2.data.SpatialDimension import SpatialDimension
 from mr2.operators import FastFourierOp, LinearOperatorMatrix, WaveletOp
-from mr2.operators.functionals import L1NormViewAsReal, L2NormSquared
+from mr2.operators.functionals import L1NormViewAsReal, L2NormSquared, ZeroFunctional
+from mr2.operators.Operator import Operator
 from mr2.phantoms import EllipsePhantom
 from mr2.utils import RandomGenerator
 
@@ -237,3 +238,16 @@ def test_pgd_behavior_different_updates_t() -> None:
         convergent_iterates_variant=True,
     )
     torch.testing.assert_close(pgd_solution1, pgd_solution2, rtol=5e-4, atol=5e-4)
+
+
+def test_pgd_backtracking_overflow() -> None:
+    """Steps to an infinite objective value are rejected."""
+
+    class Exponential(Operator[torch.Tensor, tuple[torch.Tensor]]):
+        def forward(self, x: torch.Tensor) -> tuple[torch.Tensor]:
+            return (x.exp() - 2 * x,)
+
+    (x,) = pgd(
+        Exponential(), ZeroFunctional(), torch.tensor(0.0), stepsize=100.0, backtrack_factor=0.5, max_iterations=50
+    )
+    torch.testing.assert_close(x, torch.tensor(2.0).log(), atol=1e-3, rtol=0)

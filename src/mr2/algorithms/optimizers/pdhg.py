@@ -31,6 +31,11 @@ class PDHGStatus(OptimizerStatus):
     duals: Sequence[torch.Tensor]
     relaxed: Sequence[torch.Tensor]
 
+    @property
+    def objective_value(self) -> torch.Tensor:
+        """Objective at the current solution, calculated on access."""
+        return self.objective(*self.solution)
+
 
 def _norm_squared(*values: torch.Tensor) -> torch.Tensor:
     """Calculate the squared L2 norm of the stack of tensors."""
