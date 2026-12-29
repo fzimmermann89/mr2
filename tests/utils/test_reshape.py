@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 
+import einops
 import numpy as np
 import pytest
 import torch
@@ -338,3 +339,11 @@ def test_broadcasted_rearrange() -> None:
     tensor = rng.complex64_tensor((1, 1, 1, 1, 1)).expand(2, 1, 1, 768, 1)
     new = broadcasted_rearrange(tensor, '... (phase k1) k0 -> phase ... k1 k0', phase=8, reduce_views=False)
     assert new.shape == (8, 2, 1, 1, 96, 1)
+
+
+def test_broadcasted_rearrange_restores_einops() -> None:
+    """A failing call does not leave einops modified."""
+    original = einops._backends.TorchBackend.reshape
+    with pytest.raises(einops.EinopsError):
+        broadcasted_rearrange(torch.ones(3), 'a b -> b a')
+    assert einops._backends.TorchBackend.reshape is original

@@ -167,6 +167,17 @@ def test_pca_compression_op_captured_energy(
 
 
 @pytest.mark.cuda
+def test_pca_compression_op_repeated_batched_complex_cuda() -> None:
+    """Repeated batched PCA of complex data on CUDA is correct. Fails with `torch.linalg.eigh` in CUDA 12.6."""
+    rng = RandomGenerator(seed=0)
+    data = rng.complex64_tensor((16, 100, 6)).cuda() @ rng.complex64_tensor((16, 6, 32)).cuda()
+    for _ in range(5):  # the first calls can be correct
+        operator = PCACompressionOp(data, n_components=6)
+        (reconstructed,) = (operator.H @ operator)(data)
+        torch.testing.assert_close(reconstructed, data, atol=1e-3, rtol=1e-3)
+
+
+@pytest.mark.cuda
 def test_pca_compression_op_cuda() -> None:
     """Test if PCA compression operator works on CUDA devices."""
     init_data_shape = (40, 10)

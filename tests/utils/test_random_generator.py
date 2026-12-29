@@ -413,3 +413,9 @@ def test_cross_device_sampling() -> None:
     assert cuda_to_cpu_normal.device.type == 'cpu'
     assert cuda_to_cpu_beta.device.type == 'cpu'
     assert cuda_to_cpu_perm.device.type == 'cpu'
+
+
+def test_gaussian_variable_density_samples_index() -> None:
+    """Samples can be used as index, also without fixed samples."""
+    samples = RandomGenerator(0).gaussian_variable_density_samples((4,), 0, 24)
+    assert torch.arange(24)[samples].unique().shape == (4,)

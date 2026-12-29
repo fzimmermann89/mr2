@@ -35,6 +35,16 @@ def test_ema_dict_numerical(
         assert ema[key] == pytest.approx(expected)
 
 
+@pytest.mark.parametrize('dtype', [torch.float16, torch.bfloat16])
+def test_ema_dict_low_precision(dtype: torch.dtype) -> None:
+    """Small updates of low precision values are not lost."""
+    ema = EMADict(decay=0.999)
+    ema['x'] = torch.ones(1, dtype=dtype)
+    for _ in range(1000):
+        ema.update({'x': torch.full((1,), 0.5, dtype=dtype)})
+    torch.testing.assert_close(ema['x'], torch.tensor([0.5 + 0.5 * 0.999**1000]), atol=1e-3, rtol=0, check_dtype=False)
+
+
 def test_ema_dict_invalid_decay() -> None:
     """Test EMADict with invalid decay values."""
     with pytest.raises(ValueError, match='Decay must be between 0 and 1'):

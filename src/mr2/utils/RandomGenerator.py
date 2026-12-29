@@ -1,7 +1,7 @@
 """Random generator."""
 
 from collections.abc import Sequence
-from math import ceil, floor
+from math import ceil, floor, log
 
 import torch
 
@@ -1004,18 +1004,20 @@ class RandomGenerator:
         *n_batch, n_samples = shape
         if n_samples > high - low:
             raise ValueError('n_samples must be <= (high - low)')
+        device = self.generator.device
+        fixed = torch.tensor(always_sample, dtype=torch.long, device=device)
         n_random = n_samples - len(always_sample)
         if n_random < 0:
             raise ValueError('more always sampled points requested than total number of samples')
         elif n_random == 0:
-            return torch.tensor(always_sample).sort().values.broadcast_to(*n_batch, -1)
-        pdf = torch.exp(-torch.tensor(2.0).log() * (2 * torch.arange(low, high) / fwhm) ** 2)
-        pdf[[x - low for x in always_sample]] = 0
+            return fixed.sort().values.broadcast_to(*n_batch, -1)
+        pdf = torch.exp(-log(2) * (2 * torch.arange(low, high, device=device) / fwhm) ** 2)
+        pdf[fixed - low] = 0
         if len(shape) > 1:
             pdf = pdf.broadcast_to((*n_batch, -1)).flatten(end_dim=-2)
 
         idx_rand = pdf.multinomial(n_random, False, generator=self.generator) + low
         if len(shape) > 1:
             idx_rand = idx_rand.unflatten(0, n_batch)
-        idx_always = torch.tensor(always_sample).broadcast_to(*n_batch, -1)
+        idx_always = fixed.broadcast_to(*n_batch, -1)
         return torch.cat([idx_rand, idx_always], -1).sort().values
