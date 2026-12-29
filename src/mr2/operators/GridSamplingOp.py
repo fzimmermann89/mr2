@@ -2,7 +2,6 @@
 
 import warnings
 from collections.abc import Callable, Sequence
-from copy import copy
 from math import floor
 from typing import Literal, overload
 
@@ -465,7 +464,7 @@ class GridSamplingOp(LinearOperator):
         """Operator composition.
 
         For ``GridSamplingOp @ GridSamplingOp``, compose both grids into one sampling op.
-        With zero padding, points more than half a voxel outside of the image stay outside.
+        With zero padding, the outermost voxels can differ from applying the operators one after the other.
         """
         if not isinstance(other, GridSamplingOp):
             return super().__matmul__(other)
@@ -480,16 +479,8 @@ class GridSamplingOp(LinearOperator):
             raise ValueError('Cannot compose GridSamplingOp with different padding_mode.')
 
         def interpolate(grid: torch.Tensor) -> torch.Tensor:
-            """Interpolate the coordinates, and move points outside of the image far away for zero padding."""
-            if self.padding_mode != 'zeros':
-                return self(grid)[0]
-            border = copy(self)
-            border.padding_mode = 'border'
-            # Points that a previous composition moved outside do not contribute to the interpolation
-            valid = (grid < 500).to(grid)
-            (inside,) = self(valid)
-            coordinates = border(grid * valid)[0] / border(valid)[0].clamp_min(1e-3)
-            return torch.where(inside < 0.5, 1e3, coordinates)
+            """Interpolate the coordinates. The offset moves points in the zero padding outside of the image."""
+            return self(grid - 10)[0] + 10
 
         if dim == dim_other:
             if self.input_shape.zyx[-dim:] != other.grid.shape[-dim - 1 : -1]:

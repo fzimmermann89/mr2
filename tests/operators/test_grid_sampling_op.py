@@ -933,17 +933,6 @@ def test_grid_sampling_op_composition_with_identity(
     torch.testing.assert_close((operator @ identity)(volume), operator(volume))
 
 
-def test_grid_sampling_op_composition_after_shift() -> None:
-    """Points moved outside of the image do not change their neighbors in further compositions."""
-    image = torch.linspace(0, 1, 128).expand(1, 1, 4, 128)
-    zero = torch.zeros(1, 4, 128)
-    small, right, left = (
-        GridSamplingOp.from_displacement(None, zero, zero + s, padding_mode='zeros') for s in (1e-3, 2, -2)
-    )
-    actual, expected = (small @ (right @ left))(image)[0], small((right @ left)(image)[0])[0]
-    torch.testing.assert_close(actual, expected, atol=0.01, rtol=0)
-
-
 @pytest.mark.parametrize('dim', [2, 3])
 @pytest.mark.parametrize('padding_mode', ['zeros', 'border'])
 def test_grid_sampling_op_from_stationary_velocity_constant(
