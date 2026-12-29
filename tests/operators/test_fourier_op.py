@@ -566,3 +566,31 @@ def test_fourier_op_gram_cuda() -> None:
     operator = gram_op.H @ gram_op
     (result,) = operator(x)
     assert result.is_cpu
+
+
+def test_fourier_op_single_phase_encoding() -> None:
+    """Sampling a single phase-encoding line of a larger matrix matches the line of the fully sampled k-space."""
+    matrix = SpatialDimension(1, 8, 6)
+    kx = torch.arange(-3, 3)[None, None, None, None, :]
+    zero = torch.zeros(1, 1, 1, 1, 1)
+    ky = torch.arange(-4, 4)[None, None, None, :, None]
+    line, full = (
+        FourierOp(matrix, matrix, KTrajectory(kz=zero, ky=k.float(), kx=kx.float())) for k in (ky[..., 6:7, :], ky)
+    )
+    image = RandomGenerator(0).complex64_tensor((1, 1, 1, 8, 6))
+    torch.testing.assert_close(line(image)[0], full(image)[0][..., 6:7, :])
+    torch.testing.assert_close(line.gram(image), (line.H @ line)(image))
+
+
+@pytest.mark.parametrize('ky', [(2, 1, 0, -1, -2), (-2, -1, 0, 1, 2, -2, -1, 0, 1, 2)], ids=['reversed', 'repeated'])
+def test_fourier_op_gram_constant_weights(ky: tuple[int, ...]) -> None:
+    """The gram is a scaled identity if each phase-encoding line is sampled equally often."""
+    matrix = SpatialDimension(1, 5, 5)
+    zero = torch.zeros(1, 1, 1, 1, 1)
+    trajectory = KTrajectory(
+        zero, torch.tensor(ky).float()[None, None, None, :, None], torch.arange(-2.0, 3)[None] + zero
+    )
+    operator = FourierOp(matrix, matrix, trajectory)
+    image = RandomGenerator(0).complex64_tensor((1, 1, 1, 5, 5))
+    torch.testing.assert_close(operator.gram(image)[0], len(ky) / 5 * image)
+    torch.testing.assert_close((operator.H @ operator)(image)[0], len(ky) / 5 * image)

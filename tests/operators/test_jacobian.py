@@ -71,6 +71,15 @@ def test_jacobian_cache_is_cleared_when_moved() -> None:
     torch.testing.assert_close(actual, x0)
 
 
+def test_jacobian_cache_is_cleared_when_loaded() -> None:
+    """Loading a different point discards the value and the VJP."""
+    jacobian, other = (Jacobian(L2NormSquared(), torch.tensor([x])) for x in (2.0, 3.0))
+    jacobian.adjoint(torch.tensor(1.0))
+    jacobian.load_state_dict(other.state_dict())
+    torch.testing.assert_close(jacobian.value_at_x0[0], torch.tensor(9.0))
+    torch.testing.assert_close(jacobian.adjoint(torch.tensor(1.0))[0], torch.tensor([6.0]))
+
+
 def test_jacobian_cache_is_cleared_when_cast() -> None:
     """Cached values and VJPs follow the Jacobian dtype after a cast."""
     x0 = torch.tensor([1.0, 2.0])
@@ -96,3 +105,14 @@ def test_jacobian_differentiable_point_moved_before_construction(device: str) ->
     torch.testing.assert_close(actual, x0)
     (gradient,) = torch.autograd.grad(actual.sum(), source)
     torch.testing.assert_close(gradient, torch.full_like(source, 2))
+
+
+def test_jacobian_adjoint_multiple_inputs() -> None:
+    """The adjoint returns the derivatives with respect to all inputs."""
+
+    class Product(torch.nn.Module):
+        def forward(self, a: torch.Tensor, b: torch.Tensor) -> tuple[torch.Tensor]:
+            return (a * b,)
+
+    a, b, y = RandomGenerator(0).float32_tensor((3, 4))
+    torch.testing.assert_close(Jacobian(Product(), a, b).adjoint(y), (b * y, a * y))  # type: ignore[arg-type]

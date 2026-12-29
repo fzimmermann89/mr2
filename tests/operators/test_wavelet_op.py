@@ -329,3 +329,11 @@ def test_wavelet_op_domain_too_small(dim: tuple, device: str) -> None:
     op = WaveletOp(domain_shape, dim, wavelet_name='db4', level=0)
     torch.testing.assert_close(op(image)[0], image.flatten())
     torch.testing.assert_close(op.H(op(image)[0])[0], image)
+
+
+@pytest.mark.parametrize('wavelet_name', ['haar', 'db2', 'dmey'])
+def test_wavelet_op_gram(wavelet_name: WaveletType) -> None:
+    """The gram matches applying the operator and its adjoint, also for only approximately orthogonal wavelets."""
+    operator = WaveletOp((256,), (-1,), wavelet_name=wavelet_name, level=1)
+    image = RandomGenerator(0).float64_tensor((4, 256))
+    torch.testing.assert_close(operator.gram(image), (operator.H @ operator)(image))

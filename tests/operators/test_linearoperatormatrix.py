@@ -560,3 +560,10 @@ def test_linearoperatormatrix_operator_composition_single_row():
     matrix = random_linearoperatormatrix((1, 3), (3, 10), rng)
     vector = rng.complex64_tensor((3, 10))
     torch.testing.assert_close((MagnitudeOp() @ matrix)(*vector), MagnitudeOp()(*matrix(*vector)))
+
+
+def test_linearoperatormatrix_operator_norm_different_domains() -> None:
+    """The norm can be estimated if domains have different numbers of dimensions or if there are zero operators."""
+    matrix = LinearOperatorMatrix(((IdentityOp(), ZeroOp()), (ZeroOp(), 2 * IdentityOp())))
+    norm = matrix.operator_norm(torch.ones(2, 3), torch.ones(3))
+    torch.testing.assert_close(norm.squeeze(), torch.tensor(2.0))

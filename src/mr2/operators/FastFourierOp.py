@@ -4,10 +4,12 @@ from collections.abc import Sequence
 from dataclasses import astuple
 
 import torch
+from typing_extensions import Self
 
 from mr2.data.SpatialDimension import SpatialDimension
 from mr2.operators.LinearOperator import LinearOperator
 from mr2.operators.ZeroPadOp import ZeroPadOp
+from mr2.utils.pad_or_crop import pad_or_crop
 from mr2.utils.typing import HasTensorData
 
 
@@ -158,6 +160,11 @@ class FastFourierOp(LinearOperator):
             ),
         )
 
+    @property
+    def gram(self) -> LinearOperator:
+        """Return the gram operator."""
+        return FastFourierGramOp(self)
+
     def __repr__(self) -> str:
         """Representation method for FastFourierOperator."""
         k2k1k0 = ['k2', 'k1', 'k0']
@@ -165,3 +172,84 @@ class FastFourierOp(LinearOperator):
         dimension_210_str = ', '.join(dimension_210)
         out = f'Dimension(s) along which FFT is applied: ({dimension_210_str})'
         return out
+
+
+class FastFourierGramOp(LinearOperator):
+    r"""Gram operator of the Fast Fourier operator with optional k-space weights.
+
+    Calculates :math:`F^H M F` for a `FastFourierOp` :math:`F` and diagonal weights :math:`M`, such as the sampling mask
+    of a Cartesian acquisition.
+
+    The shifts in :math:`F` and :math:`F^H` cancel if the weights are shifted once in advance. Along dimensions without
+    weights, :math:`F^H F` is the identity and no transform is necessary.
+    """
+
+    mask: torch.Tensor | None
+
+    def __init__(self, fft_op: FastFourierOp, mask: torch.Tensor | None = None) -> None:
+        """Initialize the gram operator.
+
+        Parameters
+        ----------
+        fft_op
+            Fast Fourier operator :math:`F`.
+        mask
+            Real weights :math:`M` with the k-space center at ``size // 2``. If `None`, no weights are applied.
+        """
+        super().__init__()
+        pad_op = fft_op._pad_op
+        recon_shape = dict(zip(pad_op.dim, pad_op.original_shape, strict=True))
+        encoding_shape = dict(zip(pad_op.dim, pad_op.padded_shape, strict=True))
+        # The transforms cancel if there are no weights and the image is not cropped.
+        self._dim = tuple(
+            dim
+            for dim in fft_op._dim
+            if (mask is not None and mask.shape[dim] > 1) or recon_shape.get(dim, 0) > encoding_shape.get(dim, 0)
+        )
+        self._pad_dim = tuple(dim for dim in self._dim if dim in encoding_shape)
+        self._recon_shape = tuple(recon_shape[dim] for dim in self._pad_dim)
+        self._encoding_shape = tuple(encoding_shape[dim] for dim in self._pad_dim)
+        # An empty dim would shift all dimensions
+        self.mask = torch.fft.ifftshift(mask, dim=self._dim) if mask is not None and self._dim else mask
+        # It is a projection if no sample is repeated and zero-padded dimensions are fully sampled.
+        padded = [dim for dim in self._pad_dim if encoding_shape[dim] > recon_shape[dim]]
+        self.is_projection = mask is None or not (
+            ((mask != 0) & (mask != 1)).any() or any((mask != mask.narrow(dim, 0, 1)).any() for dim in padded)
+        )
+
+    def __call__(self, x: torch.Tensor | HasTensorData) -> tuple[torch.Tensor,]:
+        """Apply the gram operator.
+
+        Parameters
+        ----------
+        x
+            Image data.
+
+        Returns
+        -------
+            Image data after FFT, weighting and inverse FFT.
+        """
+        return super().__call__(x)
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor,]:
+        """Apply forward of FastFourierGramOp.
+
+        .. note::
+            Prefer calling the instance of the FastFourierGramOp operator as ``operator(x)`` over
+            directly calling this method. See this PyTorch `discussion <https://discuss.pytorch.org/t/is-model-forward-x-the-same-as-model-call-x/33460/3>`_.
+        """
+        x = pad_or_crop(x, self._encoding_shape, self._pad_dim)
+        x = torch.fft.fftn(x, dim=self._dim)
+        if self.mask is not None:
+            x = x * self.mask
+        x = torch.fft.ifftn(x, dim=self._dim)
+        return (pad_or_crop(x, self._recon_shape, self._pad_dim),)
+
+    def adjoint(self, x: torch.Tensor) -> tuple[torch.Tensor,]:
+        """Apply the adjoint, which is the same as the forward, as the operator is self-adjoint."""
+        return self.forward(x)
+
+    @property
+    def H(self) -> Self:  # noqa: N802
+        """Adjoint operator, which is the operator itself."""
+        return self

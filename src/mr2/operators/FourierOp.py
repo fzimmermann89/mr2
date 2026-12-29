@@ -12,7 +12,7 @@ from mr2.data.KData import KData
 from mr2.data.KTrajectory import KTrajectory
 from mr2.data.SpatialDimension import SpatialDimension
 from mr2.operators.CartesianSamplingOp import CartesianSamplingOp
-from mr2.operators.FastFourierOp import FastFourierOp
+from mr2.operators.FastFourierOp import FastFourierGramOp, FastFourierOp
 from mr2.operators.LinearOperator import LinearOperator
 from mr2.operators.NonUniformFastFourierOp import NonUniformFastFourierOp
 from mr2.utils.typing import HasTensorData
@@ -59,8 +59,8 @@ class FourierOp(LinearOperator, adjoint_as_backward=True):
             ]
 
         self._ignore_dims, self._fft_dims, self._nufft_dims = [], [], []
-        for dim, type_ in zip((-3, -2, -1), traj.type_along_kzyx, strict=True):
-            if type_ & TrajType.SINGLEVALUE:
+        for dim, type_, size in zip((-3, -2, -1), traj.type_along_kzyx, encoding_matrix.zyx, strict=True):
+            if type_ & TrajType.SINGLEVALUE and size == 1:
                 # dimension which do not require any transform
                 self._ignore_dims.append(dim)
             elif type_ & TrajType.ONGRID:
@@ -225,20 +225,14 @@ class FourierGramOp(LinearOperator):
     Uses a convolution, implemented as multiplication in Fourier space, to calculate the gram operator
     for the toeplitz NUFFT operator.
 
-    Uses a multiplication with a binary mask in Fourier space to calculate the gram operator for
-    the Cartesian FFT operator
+    Weights Cartesian Fourier coefficients by their sampling counts.
 
     This Operator is only used internally and should not be used directly.
     Instead, consider using the py:func:`~FourierOp.gram` property of py:class:`FourierOp`.
     """
 
-    _kernel: torch.Tensor | None
-
     def __init__(self, fourier_op: FourierOp) -> None:
         """Initialize the gram operator.
-
-        If density compensation weights are provided, they the operator
-        F.H@dcf@F is calculated.
 
         Parameters
         ----------
@@ -259,8 +253,8 @@ class FourierGramOp(LinearOperator):
                     'FourierGramOp does not support non-uniform FFTs combined with Cartesian sampling '
                     'that differs along the NUFFT dimensions.'
                 )
-            self.fast_fourier_gram: LinearOperator | None = (
-                fourier_op._fast_fourier_op.H @ fourier_op._cart_sampling_op.gram @ fourier_op._fast_fourier_op
+            self.fast_fourier_gram: FastFourierGramOp | None = FastFourierGramOp(
+                fourier_op._fast_fourier_op, sampling_gram.mask
             )
         else:
             self.fast_fourier_gram = None
