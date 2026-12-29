@@ -192,9 +192,9 @@ class IData(Dataclass):
         data = torch.stack([_dcm_pixelarray_to_tensor(ds) for ds in datasets])
 
         # NumberofFrames (0028|0008): The total number of frames contained within a Multi-frame Image
-        number_of_frames = [item.value for ds in datasets for item in ds.iterall() if item.tag == 0x00280008]
+        number_of_frames = get_items(datasets, 'NumberOfFrames', int)
 
-        if len(number_of_frames) > 0 and float(number_of_frames[0]) > 1:  # multi-frame data
+        if len(number_of_frames) > 0 and number_of_frames[0] > 1:  # multi-frame data
             # MRAcquisitionType (0018|0023) is 1D/2D/3D
             mr_acquisition_type = [item.value for item in datasets[0].iterall() if item.tag == 0x00180023]
 

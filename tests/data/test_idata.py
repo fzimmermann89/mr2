@@ -160,6 +160,16 @@ def test_IData_folder_suffix(dcm_2d, tmp_path):
     torch.testing.assert_close(actual.data, expected.data)
 
 
+@pytest.mark.filterwarnings('ignore:.*Number of Frames:UserWarning')
+def test_IData_from_dcm_empty_number_of_frames(dcm_2d, tmp_path):
+    """An empty number of frames is a single frame."""
+    dataset = pydicom.dcmread(dcm_2d[0].filename)
+    dataset.NumberOfFrames = None
+    dataset.save_as(tmp_path / 'image.dcm')
+    actual = IData.from_file(tmp_path / 'image.dcm')
+    torch.testing.assert_close(actual.data, IData.from_file(dcm_2d[0].filename).data)
+
+
 def test_IData_from_empty_dcm_file_list():
     """Error for empty file list."""
     with pytest.raises(ValueError, match='No dicom files specified'):
