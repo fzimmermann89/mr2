@@ -56,7 +56,7 @@ def affine_registration(
     if weight is not None:
         weight_flat = weight.flatten(end_dim=-5)
 
-    downsampled_shape = tuple(max(1, int(size // downsampling_factor)) for size in fixed_flat.shape[-3:])
+    downsampled_shape = tuple(max(min(size, 3), int(size // downsampling_factor)) for size in fixed_flat.shape[-3:])
     non_unit_shape = tuple(size for size in downsampled_shape if size > 1)
     window_size_level = min(window_size, *non_unit_shape) if len(non_unit_shape) > 0 else 1
     fixed_level = interpolate(fixed_flat, downsampled_shape, dim=(-3, -2, -1), mode='area')

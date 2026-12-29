@@ -318,3 +318,12 @@ def test_slice_projection_op_width() -> None:
     slices = torch.ones(1, 1, 100, 100)
     (volume,) = operator.adjoint(slices)
     assert (volume[:, 50, 50] > 0).sum() == width
+
+
+@pytest.mark.parametrize('shift', [0.01, 0.25, 0.75])
+def test_slice_projection_op_edge(shift: float) -> None:
+    """The intensity of pixels partially outside of the volume decreases linearly."""
+    global_offset = SpatialDimension(torch.tensor(0.0), torch.tensor(0.0), torch.tensor(shift))
+    operator = SliceProjectionOp(SpatialDimension(5, 5, 5), slice_profile=1.0, global_offset=global_offset)
+    (projection,) = operator(torch.ones(1, 1, 5, 5, 5))
+    torch.testing.assert_close(projection[..., 2, -1].squeeze(), torch.tensor(1 - shift), atol=1e-3, rtol=0)
