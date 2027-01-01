@@ -28,7 +28,7 @@ jobs:
     steps:
       - name: Find PR and test runs
         id: reports
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         with:
           script: |
             const run = context.payload.workflow_run;
@@ -82,7 +82,7 @@ jobs:
 
       - name: Checkout trusted report merger
         if: steps.reports.outputs.number != ''
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -125,7 +125,7 @@ jobs:
       - name: Post PyTest Coverage Comment
         id: coverage_comment
         if: steps.download_report.outcome == 'success'
-        uses: MishaKav/pytest-coverage-comment@v1.7.1
+        uses: MishaKav/pytest-coverage-comment@v1.13.3
         with:
           issue-number: ${{ steps.reports.outputs.number }}
           title: Coverage Report${{ steps.download_cuda.outcome != 'success' && format(' ({0})', steps.reports.outputs.cuda-note) || '' }}
@@ -169,13 +169,13 @@ jobs:
 
       - name: Post PyTest Coverage Comment on push main
         id: coverage_comment
-        uses: MishaKav/pytest-coverage-comment@v1.7.1
+        uses: MishaKav/pytest-coverage-comment@v1.13.3
         with:
           pytest-coverage-path: pytest-coverage.txt
           junitxml-path: pytest.xml
 
       - name: Create Coverage Badge on Main Branch Push
-        uses: schneegans/dynamic-badges-action@v1.8.0
+        uses: schneegans/dynamic-badges-action@v1.9.0
         with:
           auth: ${{ secrets.GIST_SECRET }}
           gistID: f688ae5c6e8daec44ac7f8fc4067e93f
