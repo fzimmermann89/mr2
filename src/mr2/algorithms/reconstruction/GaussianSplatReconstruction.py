@@ -10,6 +10,7 @@ from torch.nn.functional import normalize
 from mr2.algorithms.optimizers.OptimizerStatus import OptimizerStatus
 from mr2.algorithms.prewhiten_kspace import prewhiten_kspace
 from mr2.algorithms.reconstruction.DirectReconstruction import DirectReconstruction
+from mr2.algorithms.reconstruction.Reconstruction import ReconstructionProgress
 from mr2.data import CsmData, DcfData, IData, KData, KNoise
 from mr2.data.traj_calculators import KTrajectoryCartesian
 from mr2.operators import (
@@ -51,6 +52,7 @@ class GaussianSplatReconstruction(DirectReconstruction):
         max_iterations: int = 500,
         learning_rate: float = 0.03,
         callback: Callable[[OptimizerStatus], bool | None] | None = None,
+        progress: Callable[[ReconstructionProgress], object] | None = None,
     ) -> None:
         """Configure the acquisition and Gaussian fit.
 
@@ -85,6 +87,9 @@ class GaussianSplatReconstruction(DirectReconstruction):
             Adam step size for normalized intensities, centers in units of mean spacing and log widths.
         callback
             Receives the current image before coil combination and the iteration number. Return False to stop.
+        progress
+            Optional callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Unlike `callback`, progress-only reporting does not render intermediate images per iteration.
         """
         if isinstance(csm, CsmData | SensitivityOp):
             maps, estimator = csm, None
@@ -96,7 +101,7 @@ class GaussianSplatReconstruction(DirectReconstruction):
             )
         if n_gaussians < 1:
             raise ValueError('n_gaussians must be positive.')
-        super().__init__(kdata, fourier_op, maps, noise, dcf)
+        super().__init__(kdata, fourier_op, maps, noise, dcf, progress=progress)
         self.csm_estimator = estimator
         self.analytic = analytic
         self.n_gaussians = n_gaussians
@@ -162,46 +167,51 @@ class GaussianSplatReconstruction(DirectReconstruction):
     @torch.enable_grad()
     def _fit(self, kdata: KData, render: _GaussianOp) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Fit the parameters using the same renderer for callbacks and final output."""
-        if self.noise is not None:
-            kdata = prewhiten_kspace(kdata, self.noise)
-        acquisition = self.fourier_op if self.csm_op is None else self.fourier_op @ self.csm_op
-        model = render
-        if self.analytic:  # the model predicts k-space, not an image
-            model = GaussianSplatKSpaceOp(kdata.header.encoding_matrix, kdata.traj)
-            acquisition = IdentityOp()
+        with self._progress_stage('initialization'):
+            if self.noise is not None:
+                kdata = prewhiten_kspace(kdata, self.noise)
+            acquisition = self.fourier_op if self.csm_op is None else self.fourier_op @ self.csm_op
+            model = render
+            if self.analytic:  # the model predicts k-space, not an image
+                model = GaussianSplatKSpaceOp(kdata.header.encoding_matrix, kdata.traj)
+                acquisition = IdentityOp()
 
-        with torch.no_grad():
-            initial = self.direct_reconstruction(kdata, noise=False).data
-            rss = torch.linalg.vector_norm(initial, dim=-4)
-            scale = rss.square().mean((-3, -2, -1), keepdim=True).sqrt().clamp_min(torch.finfo(rss.dtype).eps)
-            centers, widths = self._initial_geometry(rss / scale)
-            gram, (target,) = acquisition.gram, acquisition.H(kdata.data / scale.unsqueeze(-4))
+            with torch.no_grad():
+                initial = self.direct_reconstruction(kdata, noise=False).data
+                rss = torch.linalg.vector_norm(initial, dim=-4)
+                scale = rss.square().mean((-3, -2, -1), keepdim=True).sqrt().clamp_min(torch.finfo(rss.dtype).eps)
+                centers, widths = self._initial_geometry(rss / scale)
+                gram, (target,) = acquisition.gram, acquisition.H(kdata.data / scale.unsqueeze(-4))
 
-        # Optimize in mean blob spacings and mean voxel counts per blob.
-        volume = prod(initial.shape[-3:]) / self.n_gaussians
-        spacing = volume ** (1 / centers.shape[-2])
-        weights = initial.new_zeros(*initial.shape[:-3], self.n_gaussians, requires_grad=True)
-        positions = (centers / spacing).requires_grad_()
-        log_widths = (widths - 0.5).log().requires_grad_()
+            # Optimize in mean blob spacings and mean voxel counts per blob.
+            volume = prod(initial.shape[-3:]) / self.n_gaussians
+            spacing = volume ** (1 / centers.shape[-2])
+            weights = initial.new_zeros(*initial.shape[:-3], self.n_gaussians, requires_grad=True)
+            positions = (centers / spacing).requires_grad_()
+            log_widths = (widths - 0.5).log().requires_grad_()
 
-        def parameters() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-            return weights * volume, positions * spacing, 0.5 + log_widths.exp()
+            def parameters() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+                return weights * volume, positions * spacing, 0.5 + log_widths.exp()
 
-        variables = (weights, positions, log_widths)
-        optimizer = torch.optim.Adam(variables, lr=self.learning_rate)
-        for iteration in range(self.max_iterations):
-            optimizer.zero_grad()
-            (prediction,) = model(*parameters())
-            with torch.no_grad():  # gradient of the squared error in k-space with respect to the prediction
-                gradient = 2 * (gram(prediction)[0] - target)
-            prediction.backward(gradient, inputs=variables)
-            optimizer.step()
-            if self.callback is not None:
-                with torch.no_grad():
-                    (image,) = render(*parameters())
-                    solution = image * scale.unsqueeze(-4)
-                if self.callback(OptimizerStatus(solution=(solution,), iteration_number=iteration)) is False:
-                    break
+            variables = (weights, positions, log_widths)
+            optimizer = torch.optim.Adam(variables, lr=self.learning_rate)
+
+        with self._iterative_progress('adam', self.max_iterations) as on_iteration:
+            for iteration in range(self.max_iterations):
+                optimizer.zero_grad()
+                (prediction,) = model(*parameters())
+                with torch.no_grad():  # gradient of the squared error in k-space with respect to the prediction
+                    gradient = 2 * (gram(prediction)[0] - target)
+                prediction.backward(gradient, inputs=variables)
+                optimizer.step()
+                if on_iteration is not None:
+                    on_iteration(iteration + 1)
+                if self.callback is not None:
+                    with torch.no_grad():
+                        (image,) = render(*parameters())
+                        solution = image * scale.unsqueeze(-4)
+                    if self.callback(OptimizerStatus(solution=(solution,), iteration_number=iteration)) is False:
+                        break
 
         with torch.no_grad():
             coefficients, centers, widths = parameters()
@@ -214,5 +224,6 @@ class GaussianSplatReconstruction(DirectReconstruction):
         image = IData.from_tensor_and_kheader(result, kdata.header)
         if self.csm_estimator is None or result.shape[-4] == 1:
             return image
-        (combined,) = self.csm_estimator(image).as_operator().H(result)
+        with self._progress_stage('csm'):
+            (combined,) = self.csm_estimator(image).as_operator().H(result)
         return IData(data=combined, header=image.header)

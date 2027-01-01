@@ -10,6 +10,7 @@ import torch
 from mr2.algorithms.optimizers.cg import cg
 from mr2.algorithms.prewhiten_kspace import prewhiten_kspace
 from mr2.algorithms.reconstruction.DirectReconstruction import DirectReconstruction
+from mr2.algorithms.reconstruction.Reconstruction import ReconstructionProgress
 from mr2.data.CsmData import CsmData
 from mr2.data.DcfData import DcfData
 from mr2.data.IData import IData
@@ -65,6 +66,7 @@ class RegularizedIterativeSENSEReconstruction(DirectReconstruction):
         regularization_data: float | torch.Tensor | None = None,
         regularization_weight: float | torch.Tensor = 0.0,
         regularization_op: LinearOperator | None = None,
+        progress: Callable[[ReconstructionProgress], object] | None = None,
     ) -> None:
         r"""Initialize RegularizedIterativeSENSEReconstruction.
 
@@ -99,6 +101,8 @@ class RegularizedIterativeSENSEReconstruction(DirectReconstruction):
         regularization_op
             Linear operator :math:`B` applied to the current estimate in the regularization term. If None, nothing is
             applied to the current estimate.
+        progress
+            Optional callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
 
         References
         ----------
@@ -110,7 +114,7 @@ class RegularizedIterativeSENSEReconstruction(DirectReconstruction):
         `ValueError`
             If the `kdata` and `fourier_op` are `None` or if `csm` is a `Callable` but `kdata` is None.
         """
-        super().__init__(kdata, fourier_op, csm, noise, dcf)
+        super().__init__(kdata, fourier_op, csm, noise, dcf, progress=progress)
         self.n_iterations = n_iterations
         self.register_buffer('regularization_data', None)
         self.regularization_data = None if regularization_data is None else torch.as_tensor(regularization_data)
@@ -129,33 +133,37 @@ class RegularizedIterativeSENSEReconstruction(DirectReconstruction):
         -------
             the reconstruced image.
         """
-        if self.noise is not None:
-            kdata = prewhiten_kspace(kdata, self.noise)
+        with self._progress_stage('initialization'):
+            if self.noise is not None:
+                kdata = prewhiten_kspace(kdata, self.noise)
 
-        acquisition_model = self.fourier_op
-        if self.csm_op is not None:
-            acquisition_model = acquisition_model @ self.csm_op
+            acquisition_model = self.fourier_op
+            if self.csm_op is not None:
+                acquisition_model = acquisition_model @ self.csm_op
 
-        operator = acquisition_model.gram
-        (right_hand_side,) = acquisition_model.H(kdata.data)
+            operator = acquisition_model.gram
+            (right_hand_side,) = acquisition_model.H(kdata.data)
 
-        if not torch.all(self.regularization_weight == 0):
-            if self.regularization_weight.ndim == 0:
-                operator = operator + self.regularization_weight * self.regularization_op.gram
-            else:
-                weighted_regularization_op = self.regularization_weight * self.regularization_op
-                operator = operator + self.regularization_op.H @ weighted_regularization_op
-            if self.regularization_data is not None:
-                (prior,) = self.regularization_op.H(self.regularization_weight * self.regularization_data)
-                right_hand_side = right_hand_side + prior
+            if not torch.all(self.regularization_weight == 0):
+                if self.regularization_weight.ndim == 0:
+                    operator = operator + self.regularization_weight * self.regularization_op.gram
+                else:
+                    weighted_regularization_op = self.regularization_weight * self.regularization_op
+                    operator = operator + self.regularization_op.H @ weighted_regularization_op
+                if self.regularization_data is not None:
+                    (prior,) = self.regularization_op.H(self.regularization_weight * self.regularization_data)
+                    right_hand_side = right_hand_side + prior
 
-        initial_value = self._iterative_initial_value(acquisition_model, kdata.data, right_hand_side)
-        (img_tensor,) = cg(
-            operator,
-            right_hand_side,
-            initial_value=initial_value,
-            max_iterations=self.n_iterations,
-            tolerance=0,  # run for a fixed number of iterations
-        )
+            initial_value = self._iterative_initial_value(acquisition_model, kdata.data, right_hand_side)
+
+        with self._iterative_progress('cg', self.n_iterations) as on_iteration:
+            (img_tensor,) = cg(
+                operator,
+                right_hand_side,
+                initial_value=initial_value,
+                max_iterations=self.n_iterations,
+                tolerance=0,  # run for a fixed number of iterations
+                callback=self._cg_callback(on_iteration),
+            )
         img = IData.from_tensor_and_kheader(img_tensor, kdata.header)
         return img

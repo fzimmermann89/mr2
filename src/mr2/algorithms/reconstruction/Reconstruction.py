@@ -1,7 +1,9 @@
 """Reconstruction module."""
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Literal
 
 import torch
@@ -18,6 +20,29 @@ from mr2.operators.FourierOp import FourierOp
 from mr2.operators.LinearOperator import LinearOperator
 from mr2.operators.SensitivityOp import SensitivityOp
 from mr2.utils.TensorAttributeMixin import TensorAttributeMixin
+
+
+@dataclass(frozen=True, slots=True)
+class ReconstructionProgress:
+    """Immutable scalar progress event for reconstruction setup and execution."""
+
+    stage: str
+    """Name of the reconstruction stage."""
+
+    completed: int
+    """Number of completed steps in the stage."""
+
+    total: int | None = None
+    """Expected total steps in the stage, or `None` if unknown."""
+
+    done: bool = False
+    """Whether the host finished the stage, possibly before reaching the total. This does not synchronize CUDA."""
+
+    def __str__(self) -> str:
+        """Format one line for use with ``progress=print``."""
+        count = str(self.completed) if self.total is None else f'{self.completed}/{self.total}'
+        suffix = ' (done)' if self.done else ''
+        return f'{self.stage} {count}{suffix}'
 
 
 class Reconstruction(TensorAttributeMixin, torch.nn.Module, ABC):
@@ -38,6 +63,60 @@ class Reconstruction(TensorAttributeMixin, torch.nn.Module, ABC):
     fourier_op: LinearOperator
     """Fourier Operator."""
 
+    progress: Callable[[ReconstructionProgress], object] | None = None
+    """Optional callback receiving `ReconstructionProgress` events during setup and execution."""
+
+    def __init__(self, *, progress: Callable[[ReconstructionProgress], object] | None = None) -> None:
+        """Initialize the reconstruction base class.
+
+        Parameters
+        ----------
+        progress
+            Optional callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Return values are ignored.
+        """
+        super().__init__()
+        self.progress = progress
+
+    def _emit_progress(
+        self,
+        stage: str,
+        completed: int,
+        total: int | None = None,
+        *,
+        done: bool = False,
+    ) -> None:
+        """Emit a progress event if a progress callback is configured."""
+        if self.progress is not None:
+            self.progress(ReconstructionProgress(stage=stage, completed=completed, total=total, done=done))
+
+    @contextmanager
+    def _progress_stage(self, stage: str) -> Iterator[None]:
+        """Emit start and completion progress events around a single-step stage."""
+        self._emit_progress(stage, 0, 1)
+        yield
+        self._emit_progress(stage, 1, 1, done=True)
+
+    @contextmanager
+    def _iterative_progress(self, stage: str, total: int) -> Iterator[Callable[[int], None] | None]:
+        """Track progress of an iterative stage with a known step budget."""
+        if self.progress is None:
+            yield None
+            return
+        budget = max(0, total)
+        completed = 0
+        if budget > 0:
+            self._emit_progress(stage, 0, budget, done=False)
+
+        def report(step: int) -> None:
+            nonlocal completed
+            completed = step
+            if step < budget:
+                self._emit_progress(stage, step, budget)
+
+        yield report
+        self._emit_progress(stage, completed, budget, done=True)
+
     @abstractmethod
     def forward(self, kdata: KData) -> IData:
         """Apply the reconstruction."""
@@ -57,7 +136,8 @@ class Reconstruction(TensorAttributeMixin, torch.nn.Module, ABC):
         kdata
             k-space data to determine trajectory and recon/encoding matrix from.
         """
-        self.fourier_op = FourierOp.from_kdata(kdata)
+        with self._progress_stage('fourier_op'):
+            self.fourier_op = FourierOp.from_kdata(kdata)
         return self.recalculate_dcf(kdata)
 
     def recalculate_dcf(self, kdata: KData) -> Self:
@@ -72,9 +152,11 @@ class Reconstruction(TensorAttributeMixin, torch.nn.Module, ABC):
         """
         match self.dcf_method:
             case 'voronoi':
-                self.dcf_op = DcfData.from_traj_voronoi(kdata.traj).as_operator()
+                with self._progress_stage('dcf'):
+                    self.dcf_op = DcfData.from_traj_voronoi(kdata.traj).as_operator()
             case 'pipe':
-                self.dcf_op = DcfData.from_traj_pipe(kdata.traj, kdata.header.encoding_matrix).as_operator()
+                with self._progress_stage('dcf'):
+                    self.dcf_op = DcfData.from_traj_pipe(kdata.traj, kdata.header.encoding_matrix).as_operator()
             case None:
                 self.dcf_op = None
             case _:
@@ -106,8 +188,9 @@ class Reconstruction(TensorAttributeMixin, torch.nn.Module, ABC):
             If `False`, no prewhitening is performed even if `self.noise` is set.
             Use this if the `kdata` is already prewhitened.
         """
-        image = self.direct_reconstruction(kdata, csm=False, noise=noise)
-        self.csm_op = csm_calculation(image).as_operator()
+        with self._progress_stage('csm'):
+            image = self.direct_reconstruction(kdata, csm=False, noise=noise)
+            self.csm_op = csm_calculation(image).as_operator()
         return self
 
     def direct_reconstruction(

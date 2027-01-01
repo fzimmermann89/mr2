@@ -122,6 +122,26 @@ a `~mr2.operators.FourierOp` to model the coil signals at the measured
 coordinates. You can extend the model with motion operators or signal models
 and choose a solver from `mr2.algorithms.optimizers`.
 
+All high-level reconstructions are silent by default. Pass ``progress=print``
+to print one line per update during setup and reconstruction::
+
+    from mr2.algorithms.reconstruction import RegularizedIterativeSENSEReconstruction
+
+    recon = RegularizedIterativeSENSEReconstruction(kdata, n_iterations=5, progress=print)
+    img = recon(kdata)
+
+You can also pass a function that receives a
+`~mr2.algorithms.reconstruction.ReconstructionProgress` event with the fields
+``stage``, ``completed``, ``total`` and ``done``. Reporting progress requires
+no extra image rendering or residual calculations. The return value is
+ignored. Existing optimizer callbacks still control early stopping.
+
+Use ``completed`` as the current count. A stage that stops early can repeat
+the last count with ``done=True`` even when ``completed < total``. A stage
+that raises an exception before completion sends no completion event.
+Events track progress on the host. On CUDA, queued work may still be
+running when the stage ends.
+
 See :doc:`operators` for composition and solver assumptions. The
 :doc:`_notebooks/cartesian_reconstruction` and
 :doc:`_notebooks/iterative_sense_reconstruction_radial2D` notebooks show

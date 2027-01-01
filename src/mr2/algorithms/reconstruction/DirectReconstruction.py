@@ -5,7 +5,8 @@ from typing import Literal
 
 import torch
 
-from mr2.algorithms.reconstruction.Reconstruction import Reconstruction
+from mr2.algorithms.optimizers.cg import CGStatus
+from mr2.algorithms.reconstruction.Reconstruction import Reconstruction, ReconstructionProgress
 from mr2.data.CsmData import CsmData
 from mr2.data.DcfData import DcfData
 from mr2.data.IData import IData
@@ -27,6 +28,8 @@ class DirectReconstruction(Reconstruction):
         csm: Callable[[IData], CsmData] | CsmData | SensitivityOp | None = CsmData.from_idata_walsh,
         noise: KNoise | None = None,
         dcf: DcfData | DensityCompensationOp | Literal['voronoi', 'pipe'] | None = 'voronoi',
+        *,
+        progress: Callable[[ReconstructionProgress], object] | None = None,
     ):
         """Initialize DirectReconstruction.
 
@@ -56,17 +59,20 @@ class DirectReconstruction(Reconstruction):
         dcf
             K-space sampling density compensation. If ``'voronoi'`` or ``'pipe'``, it is calculated from the trajectory
             of `kdata` with the respective method, see `~mr2.data.DcfData`. If `None`, no compensation is performed.
+        progress
+            Optional callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
 
         Raises
         ------
         `ValueError`
             If the `kdata` and `fourier_op` are `None` or if `csm` is a `Callable` but `kdata` is None.
         """
-        super().__init__()
+        super().__init__(progress=progress)
         if fourier_op is None:
             if kdata is None:
                 raise ValueError('Either kdata or fourier_op needs to be defined.')
-            self.fourier_op = FourierOp.from_kdata(kdata)
+            with self._progress_stage('fourier_op'):
+                self.fourier_op = FourierOp.from_kdata(kdata)
         else:
             self.fourier_op = fourier_op
 
@@ -101,7 +107,15 @@ class DirectReconstruction(Reconstruction):
         -------
             the reconstruced image.
         """
-        return self.direct_reconstruction(kdata)
+        with self._progress_stage('direct'):
+            return self.direct_reconstruction(kdata)
+
+    @staticmethod
+    def _cg_callback(report: Callable[[int], None] | None) -> Callable[[CGStatus], None] | None:
+        """Adapt CG's zero-based iteration index to a completed step count."""
+        if report is None:
+            return None
+        return lambda status: report(status.iteration_number + 1)
 
     def _iterative_initial_value(
         self, acquisition_model: LinearOperator, data: torch.Tensor, right_hand_side: torch.Tensor | None = None

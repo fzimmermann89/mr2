@@ -5,9 +5,10 @@ from typing import Literal
 
 import torch
 
-from mr2.algorithms.optimizers.admm import ADMML2Status, admm_l2
+from mr2.algorithms.optimizers.admm import ADMML2Status, _admm_l2
 from mr2.algorithms.prewhiten_kspace import _prewhiten_tensor, prewhiten_kspace
 from mr2.algorithms.reconstruction.DirectReconstruction import DirectReconstruction
+from mr2.algorithms.reconstruction.Reconstruction import ReconstructionProgress
 from mr2.data.CsmData import CsmData
 from mr2.data.DcfData import DcfData
 from mr2.data.IData import IData
@@ -56,6 +57,7 @@ class PlugAndPlayReconstruction(DirectReconstruction):
         cg_max_iterations: int = 128,
         cg_tolerance: float = 1e-6,
         callback: Callable[[ADMML2Status], bool | None] | None = None,
+        progress: Callable[[ReconstructionProgress], object] | None = None,
     ) -> None:
         """Initialize the acquisition model and solver controls.
 
@@ -91,8 +93,11 @@ class PlugAndPlayReconstruction(DirectReconstruction):
             Nonnegative finite absolute CG residual tolerance.
         callback
             Optional callback receiving `ADMML2Status` after each iteration.
+        progress
+            Optional callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Iterative progress tracks outer ADMM iterations only.
         """
-        super().__init__(kdata, fourier_op, csm, noise, dcf)
+        super().__init__(kdata, fourier_op, csm, noise, dcf, progress=progress)
         if noise is not None and isinstance(csm, CsmData | SensitivityOp):
             assert self.csm_op is not None
             self.csm_op = SensitivityOp(_prewhiten_tensor(self.csm_op.csm_tensor, noise))
@@ -106,29 +111,32 @@ class PlugAndPlayReconstruction(DirectReconstruction):
 
     def forward(self, kdata: KData) -> IData:
         """Reconstruct k-space data, returning the data-consistent iterate as IData."""
-        if self.noise is not None:
-            kdata = prewhiten_kspace(kdata, self.noise)
-        acquisition_model = self.fourier_op
-        if self.csm_op is not None:
-            acquisition_model = acquisition_model @ self.csm_op
-        initial_data = self.dcf_op(kdata.data)[0] if self.dcf_op is not None else kdata.data
-        (initial_value,) = acquisition_model.H(initial_data)
+        with self._progress_stage('initialization'):
+            if self.noise is not None:
+                kdata = prewhiten_kspace(kdata, self.noise)
+            acquisition_model = self.fourier_op
+            if self.csm_op is not None:
+                acquisition_model = acquisition_model @ self.csm_op
+            initial_data = self.dcf_op(kdata.data)[0] if self.dcf_op is not None else kdata.data
+            (initial_value,) = acquisition_model.H(initial_data)
 
         def denoise(image: torch.Tensor, **_kwargs: torch.Tensor) -> tuple[torch.Tensor]:
             return (self.denoiser(image),)
 
-        (image,) = admm_l2(
-            denoise,
-            acquisition_model,
-            kdata.data,
-            IdentityOp(),
-            initial_value,
-            tau=self.tau,
-            max_iterations=self.max_iterations,
-            tolerance=self.tolerance,
-            stopping_criterion='residual',
-            cg_max_iterations=self.cg_max_iterations,
-            cg_tolerance=self.cg_tolerance,
-            callback=self.callback,
-        )
+        with self._iterative_progress('admm', self.max_iterations) as on_iteration:
+            (image,) = _admm_l2(
+                denoise,
+                acquisition_model,
+                kdata.data,
+                IdentityOp(),
+                initial_value,
+                tau=self.tau,
+                max_iterations=self.max_iterations,
+                tolerance=self.tolerance,
+                stopping_criterion='residual',
+                cg_max_iterations=self.cg_max_iterations,
+                cg_tolerance=self.cg_tolerance,
+                callback=self.callback,
+                _on_iteration=on_iteration,
+            )
         return IData.from_tensor_and_kheader(image, kdata.header)

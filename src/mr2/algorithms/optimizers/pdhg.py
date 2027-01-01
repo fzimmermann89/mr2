@@ -159,9 +159,42 @@ def pdhg(
         callback function called after each iteration. This can be used to monitor the progress of the algorithm.
         If it returns `False`, the algorithm stops at that iteration.
     """
+    return _pdhg(
+        f=f,
+        g=g,
+        operator=operator,
+        initial_values=initial_values,
+        max_iterations=max_iterations,
+        tolerance=tolerance,
+        primal_stepsize=primal_stepsize,
+        dual_stepsize=dual_stepsize,
+        relaxation=relaxation,
+        initial_relaxed=initial_relaxed,
+        initial_duals=initial_duals,
+        callback=callback,
+    )
+
+
+def _pdhg(
+    f: ProximableFunctionalSeparableSum | ProximableFunctional | None,
+    g: ProximableFunctionalSeparableSum | ProximableFunctional | None,
+    operator: LinearOperator | LinearOperatorMatrix | None,
+    initial_values: Sequence[torch.Tensor],
+    max_iterations: int = 32,
+    tolerance: float = 0,
+    primal_stepsize: float | torch.Tensor | None = None,
+    dual_stepsize: float | torch.Tensor | None = None,
+    relaxation: float = 1.0,
+    initial_relaxed: Sequence[torch.Tensor] | None = None,
+    initial_duals: Sequence[torch.Tensor] | None = None,
+    callback: Callable[[PDHGStatus], bool | None] | None = None,
+    *,
+    _on_iteration: Callable[[int], None] | None = None,
+) -> tuple[torch.Tensor, ...]:
+    """Run PDHG with an optional internal scalar iteration hook."""
     if f is None and g is None:
         warnings.warn(
-            'Both f and g are None. The objective is constant. Returning x0 as a possible solution', stacklevel=2
+            'Both f and g are None. The objective is constant. Returning x0 as a possible solution', stacklevel=3
         )
         return tuple(initial_values)
 
@@ -254,6 +287,9 @@ def pdhg(
             primal_new + relaxation * (primal_new - primal)
             for primal, primal_new in zip(primals, primals_new, strict=False)
         )
+
+        if _on_iteration is not None:
+            _on_iteration(i + 1)
 
         # check if the solution is already accurate enough
         if tolerance != 0:

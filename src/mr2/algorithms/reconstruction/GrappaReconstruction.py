@@ -8,7 +8,7 @@ import torch
 from einops import rearrange
 from typing_extensions import Self
 
-from mr2.algorithms.reconstruction.Reconstruction import Reconstruction
+from mr2.algorithms.reconstruction.Reconstruction import Reconstruction, ReconstructionProgress
 from mr2.data.CsmData import CsmData
 from mr2.data.enums import TrajType
 from mr2.data.IData import IData
@@ -37,6 +37,7 @@ class GrappaReconstruction(Reconstruction):
         *,
         regularization: float = 0.01,
         csm: Callable[[IData], CsmData] | CsmData | SensitivityOp | None = CsmData.from_idata_walsh,
+        progress: Callable[[ReconstructionProgress], object] | None = None,
     ) -> None:
         """Initialize the reconstruction and calibrate reusable kernels.
 
@@ -60,8 +61,10 @@ class GrappaReconstruction(Reconstruction):
             images, following `~mr2.algorithms.reconstruction.DirectReconstruction`.
             Set to None to return separate coil images. For differentiable
             reconstruction, construct on the target device.
+        progress
+            Optional callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
         """
-        super().__init__()
+        super().__init__(progress=progress)
         self.acs = acs
         self.kernel_size = kernel_size
         self.regularization = regularization
@@ -174,31 +177,38 @@ class GrappaReconstruction(Reconstruction):
             raise ValueError('ACS and acquisition must have the same number of coils.')
         if torch.broadcast_shapes(self.acs.shape[:-4], kdata.shape[:-4]) != kdata.shape[:-4]:
             raise ValueError('ACS batch dimensions must broadcast to the acquisition batches.')
-        sampling_op = CartesianSamplingOp(kdata.header.encoding_matrix, kdata.traj)
-        image_fourier_op = FastFourierOp(
-            dim=tuple(d for d, size in zip((-3, -2, -1), kdata.header.encoding_matrix.zyx, strict=True) if size > 1),
-            recon_matrix=kdata.header.recon_matrix,
-            encoding_matrix=kdata.header.encoding_matrix,
-        )
-        fourier_op = sampling_op @ image_fourier_op
-        ones = kdata.data.new_ones(*kdata.shape[:-4], 1, *kdata.shape[-3:])
-        (support,) = sampling_op.H(ones)
-        support = support.real.bool().reshape(-1, *support.shape[-3:])
-        if (support.flatten(start_dim=-3).sum(-1) != prod(kdata.shape[-3:])).any():
-            raise ValueError('GRAPPA reconstruction requires distinct samples inside the encoding grid.')
-        if not (support == support[0]).all():
-            raise ValueError('GRAPPA reconstruction requires a shared sampling pattern across batches.')
-        acquired = support[0]
-        missing_indices = (~acquired).flatten().nonzero().flatten()
-        padded_shape = tuple(n + k - 1 for n, k in zip(acquired.shape, self.kernel_size, strict=True))
-        neighborhoods = sliding_window(pad_or_crop(acquired, padded_shape), self.kernel_size)
-        neighborhoods = neighborhoods[torch.unravel_index(missing_indices, acquired.shape)]
-        neighborhoods = neighborhoods.reshape(missing_indices.numel(), prod(self.kernel_size))
-        patterns, assignments = torch.unique(neighborhoods, dim=0, return_inverse=True)
-        kernels = [
-            self.calibrate(self.acs, pattern.reshape(self.kernel_size), regularization=self.regularization)
-            for pattern in patterns
-        ]
+        with self._progress_stage('fourier_op'):
+            sampling_op = CartesianSamplingOp(kdata.header.encoding_matrix, kdata.traj)
+            image_fourier_op = FastFourierOp(
+                dim=tuple(
+                    d for d, size in zip((-3, -2, -1), kdata.header.encoding_matrix.zyx, strict=True) if size > 1
+                ),
+                recon_matrix=kdata.header.recon_matrix,
+                encoding_matrix=kdata.header.encoding_matrix,
+            )
+            fourier_op = sampling_op @ image_fourier_op
+            ones = kdata.data.new_ones(*kdata.shape[:-4], 1, *kdata.shape[-3:])
+            (support,) = sampling_op.H(ones)
+            support = support.real.bool().reshape(-1, *support.shape[-3:])
+            if (support.flatten(start_dim=-3).sum(-1) != prod(kdata.shape[-3:])).any():
+                raise ValueError('GRAPPA reconstruction requires distinct samples inside the encoding grid.')
+            if not (support == support[0]).all():
+                raise ValueError('GRAPPA reconstruction requires a shared sampling pattern across batches.')
+            acquired = support[0]
+            missing_indices = (~acquired).flatten().nonzero().flatten()
+            padded_shape = tuple(n + k - 1 for n, k in zip(acquired.shape, self.kernel_size, strict=True))
+            neighborhoods = sliding_window(pad_or_crop(acquired, padded_shape), self.kernel_size)
+            neighborhoods = neighborhoods[torch.unravel_index(missing_indices, acquired.shape)]
+            neighborhoods = neighborhoods.reshape(missing_indices.numel(), prod(self.kernel_size))
+            patterns, assignments = torch.unique(neighborhoods, dim=0, return_inverse=True)
+        kernels = []
+        with self._iterative_progress('grappa_calibration', len(patterns)) as on_pattern:
+            for index, pattern in enumerate(patterns, start=1):
+                kernels.append(
+                    self.calibrate(self.acs, pattern.reshape(self.kernel_size), regularization=self.regularization)
+                )
+                if on_pattern is not None:
+                    on_pattern(index)
         fitted_kernels = torch.stack(kernels) if kernels else self.acs.new_empty(0)
         # Keep the previous reconstruction usable if validation or calibration fails.
         self.sampling_op = sampling_op
@@ -222,9 +232,12 @@ class GrappaReconstruction(Reconstruction):
             Completed k-space tensor, shape ``(..., coils, kz, ky, kx)``.
         """
         (grid,) = self.sampling_op.H(kdata.data)
-        for index, kernel in enumerate(self.kernels):
-            locations = self.missing_indices[self.assignments == index]
-            grid = self._interpolate_kernel(grid, kernel, locations)
+        with self._iterative_progress('grappa_interpolation', len(self.kernels)) as on_kernel:
+            for index, kernel in enumerate(self.kernels):
+                locations = self.missing_indices[self.assignments == index]
+                grid = self._interpolate_kernel(grid, kernel, locations)
+                if on_kernel is not None:
+                    on_kernel(index + 1)
         return grid
 
     def _coil_images(self, kdata: KData) -> IData:
@@ -252,7 +265,9 @@ class GrappaReconstruction(Reconstruction):
         """
         if noise is not False and (noise is not None or self.noise is not None):
             raise ValueError('Prewhiten acquisition and ACS together before calibrating GRAPPA.')
-        self.csm_op = csm_calculation(self._coil_images(kdata)).as_operator()
+        image = self._coil_images(kdata)
+        with self._progress_stage('csm'):
+            self.csm_op = csm_calculation(image).as_operator()
         return self
 
     def forward(self, kdata: KData) -> IData:
@@ -267,7 +282,10 @@ class GrappaReconstruction(Reconstruction):
         -------
             Reconstructed image data, optionally combined using coil sensitivities.
         """
-        image = self._coil_images(kdata)
-        if self.csm_op is not None:
-            (image.data,) = self.csm_op.H(image.data)
+        grid = self.interpolate(kdata)
+        with self._progress_stage('grappa_reconstruction'):
+            (images,) = self.image_fourier_op.H(grid)
+            image = IData.from_tensor_and_kheader(images, kdata.header)
+            if self.csm_op is not None:
+                (image.data,) = self.csm_op.H(image.data)
         return image

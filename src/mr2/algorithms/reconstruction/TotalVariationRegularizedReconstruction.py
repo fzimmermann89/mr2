@@ -8,9 +8,10 @@ from typing import Literal
 import torch
 
 from mr2.algorithms.optimizers.cg import cg
-from mr2.algorithms.optimizers.pdhg import pdhg
+from mr2.algorithms.optimizers.pdhg import _pdhg
 from mr2.algorithms.prewhiten_kspace import prewhiten_kspace
 from mr2.algorithms.reconstruction.DirectReconstruction import DirectReconstruction
+from mr2.algorithms.reconstruction.Reconstruction import ReconstructionProgress
 from mr2.data.CsmData import CsmData
 from mr2.data.DcfData import DcfData
 from mr2.data.IData import IData
@@ -62,6 +63,7 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
         initialization_iterations: int = 5,
         regularization_dim: Sequence[int],
         regularization_weight: float | Sequence[float] | Sequence[torch.Tensor],
+        progress: Callable[[ReconstructionProgress], object] | None = None,
     ) -> None:
         """Initialize TotalVariationRegularizedReconstruction.
 
@@ -96,6 +98,8 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
         regularization_weight
             Strengths of the regularization (:math:`l_i`). If a single values is given, it is applied to all dimensions.
             If a sequence is given, it must have the same length as `regularization_dim`.
+        progress
+            Optional callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
 
         Raises
         ------
@@ -106,7 +110,7 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
         ValueError
             If the length of `regularization_dim` and `regularization_weight` do not match
         """
-        super().__init__(kdata, fourier_op, csm, noise, dcf)
+        super().__init__(kdata, fourier_op, csm, noise, dcf, progress=progress)
         self.max_iterations = max_iterations
         self.tolerance = tolerance
         self.initialization_iterations = initialization_iterations
@@ -133,37 +137,42 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
         -------
             the reconstruced image.
         """
-        regularization_dim = tuple(normalize_index(kdata.ndim, idx) for idx in self.regularization_dim)
-        if len(regularization_dim) != len(set(regularization_dim)):
-            raise ValueError('Repeated values are not allowed in regularization_dim')
+        with self._progress_stage('initialization'):
+            regularization_dim = tuple(normalize_index(kdata.ndim, idx) for idx in self.regularization_dim)
+            if len(regularization_dim) != len(set(regularization_dim)):
+                raise ValueError('Repeated values are not allowed in regularization_dim')
 
-        if self.noise is not None:
-            kdata = prewhiten_kspace(kdata, self.noise)
+            if self.noise is not None:
+                kdata = prewhiten_kspace(kdata, self.noise)
 
-        acquisition_operator = self.fourier_op @ self.csm_op if self.csm_op is not None else self.fourier_op
+            acquisition_operator = self.fourier_op @ self.csm_op if self.csm_op is not None else self.fourier_op
 
-        nabla_operator = FiniteDifferenceOp(dim=regularization_dim, mode='forward')
-        l1_norm = L1NormViewAsReal(
-            weight=unsqueeze_right(self.regularization_weight.to(kdata.data.device), kdata.data.ndim)
-        )
-        (right_hand_side,) = acquisition_operator.H(kdata.data)
-        initial_value = self._iterative_initial_value(acquisition_operator, kdata.data, right_hand_side)
+            nabla_operator = FiniteDifferenceOp(dim=regularization_dim, mode='forward')
+            l1_norm = L1NormViewAsReal(
+                weight=unsqueeze_right(self.regularization_weight.to(kdata.data.device), kdata.data.ndim)
+            )
+            (right_hand_side,) = acquisition_operator.H(kdata.data)
+            initial_value = self._iterative_initial_value(acquisition_operator, kdata.data, right_hand_side)
 
-        (initial_value,) = cg(
-            acquisition_operator.gram,
-            right_hand_side,
-            initial_value=initial_value,
-            max_iterations=self.initialization_iterations,
-            tolerance=0,
-        )
+        with self._iterative_progress('cg_initialization', self.initialization_iterations) as on_cg:
+            (initial_value,) = cg(
+                acquisition_operator.gram,
+                right_hand_side,
+                initial_value=initial_value,
+                max_iterations=self.initialization_iterations,
+                tolerance=0,
+                callback=self._cg_callback(on_cg),
+            )
 
-        (img_tensor,) = pdhg(
-            f=L2NormSquared(target=kdata.data) | l1_norm,
-            g=None,
-            operator=acquisition_operator % nabla_operator,
-            initial_values=(initial_value,),
-            max_iterations=self.max_iterations,
-            tolerance=self.tolerance,
-        )
+        with self._iterative_progress('pdhg', self.max_iterations) as on_pdhg:
+            (img_tensor,) = _pdhg(
+                f=L2NormSquared(target=kdata.data) | l1_norm,
+                g=None,
+                operator=acquisition_operator % nabla_operator,
+                initial_values=(initial_value,),
+                max_iterations=self.max_iterations,
+                tolerance=self.tolerance,
+                _on_iteration=on_pdhg,
+            )
         img = IData.from_tensor_and_kheader(img_tensor, kdata.header)
         return img
