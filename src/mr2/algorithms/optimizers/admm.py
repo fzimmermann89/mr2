@@ -371,43 +371,6 @@ def admm_l2(
         If the penalty is invalid, operator or functional dimensions are incompatible,
         or a callable update or its initial split state violates the tensor contract.
     """
-    return _admm_l2(
-        g=g,
-        op=op,
-        b=b,
-        a=a,
-        initial_values=initial_values,
-        tau=tau,
-        max_iterations=max_iterations,
-        tolerance=tolerance,
-        stopping_criterion=stopping_criterion,
-        initial_z=initial_z,
-        initial_u=initial_u,
-        cg_max_iterations=cg_max_iterations,
-        cg_tolerance=cg_tolerance,
-        callback=callback,
-    )
-
-
-def _admm_l2(
-    g: ProximableFunctionalSeparableSum | ProximableFunctional | _ADMMSplitUpdate,
-    op: LinearOperator | LinearOperatorMatrix,
-    b: Sequence[torch.Tensor] | torch.Tensor,
-    a: LinearOperator | LinearOperatorMatrix,
-    initial_values: Sequence[torch.Tensor] | torch.Tensor,
-    *,
-    tau: float | torch.Tensor,
-    max_iterations: int = 128,
-    tolerance: float = 0.0,
-    stopping_criterion: Literal['solution', 'residual'] = 'solution',
-    initial_z: Sequence[torch.Tensor] | torch.Tensor | None = None,
-    initial_u: Sequence[torch.Tensor] | torch.Tensor | None = None,
-    cg_max_iterations: int = 128,
-    cg_tolerance: float = 1e-6,
-    callback: Callable[[ADMML2Status], bool | None] | None = None,
-    _on_iteration: Callable[[int], None] | None = None,
-) -> tuple[torch.Tensor, ...]:
-    """Run L2 ADMM with an optional internal scalar iteration hook."""
     g_sum = ProximableFunctionalSeparableSum(g) if isinstance(g, ProximableFunctional) else g
     if isinstance(g_sum, ProximableFunctionalSeparableSum):
         functional: ProximableFunctionalSeparableSum | None = g_sum
@@ -508,9 +471,6 @@ def _admm_l2(
         u = tuple(ui + ri for ui, ri in zip(u, primal_residual, strict=True))
         if callback is not None or (stopping_criterion == 'residual' and tolerance > 0):
             dual_residual = a_matrix.H(*(inv_tau * (new - old) for new, old in zip(z_new, z, strict=True)))
-
-        if _on_iteration is not None:
-            _on_iteration(iteration + 1)
 
         # In the first iteration, x can be unchanged because z and u only fit to the initial values
         if tolerance > 0 and stopping_criterion == 'solution' and iteration > 0:

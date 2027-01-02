@@ -6,7 +6,7 @@ from itertools import groupby
 
 import pytest
 import torch
-from mr2.algorithms.optimizers.admm import ADMML2Status, _admm_l2
+from mr2.algorithms.optimizers.admm import ADMML2Status
 from mr2.algorithms.optimizers.OptimizerStatus import OptimizerStatus
 from mr2.algorithms.optimizers.pdhg import PDHGStatus
 from mr2.algorithms.reconstruction import (
@@ -478,47 +478,39 @@ def test_plug_and_play_outer_admm_only_early_convergence_and_no_extra_residuals(
         ReconstructionProgress('admm', 1, 5, True),
     ]
 
-    # Progress-only with tolerance=0 does not trigger dual_residual (extra a.H calls) in _admm_l2.
-    data = torch.tensor([2.0, 3.0], dtype=torch.float64)
-    split = IdentityOp()
-    adjoint_calls = 0
-    original_adjoint = split.adjoint
 
-    def counting_adjoint(x: torch.Tensor) -> tuple[torch.Tensor]:
-        nonlocal adjoint_calls
-        adjoint_calls += 1
-        return original_adjoint(x)
+def test_plug_and_play_progress_skips_dual_residual(cartesian_kdata: KData, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Progress alone must not add applications of the split adjoint."""
+    calls = 0
+    adjoint = IdentityOp.adjoint
 
-    split.adjoint = counting_adjoint  # type: ignore[method-assign]
-    _admm_l2(
-        lambda x, **_: (0.8 * x,),
-        IdentityOp(),
-        data,
-        split,
-        torch.zeros_like(data),
+    def counted_adjoint(self: IdentityOp, x: torch.Tensor) -> tuple[torch.Tensor]:
+        nonlocal calls
+        calls += 1
+        return adjoint(self, x)
+
+    monkeypatch.setattr(IdentityOp, 'adjoint', counted_adjoint)
+    recon = PlugAndPlayReconstruction(
+        fourier_op=FastFourierOp(),
+        csm=None,
+        dcf=None,
+        denoiser=lambda x: 0.8 * x,
         tau=0.7,
         max_iterations=3,
-        tolerance=0.0,
-        stopping_criterion='residual',
+        tolerance=0,
+        progress=None,
     )
-    baseline_adjoint_calls = adjoint_calls
+    baseline = recon(cartesian_kdata)
+    baseline_calls = calls
+    assert baseline_calls > 0
 
-    adjoint_calls = 0
-    progress_ticks: list[int] = []
-    _admm_l2(
-        lambda x, **_: (0.8 * x,),
-        IdentityOp(),
-        data,
-        split,
-        torch.zeros_like(data),
-        tau=0.7,
-        max_iterations=3,
-        tolerance=0.0,
-        stopping_criterion='residual',
-        _on_iteration=progress_ticks.append,
-    )
-    assert progress_ticks == [1, 2, 3]
-    assert adjoint_calls == baseline_adjoint_calls
+    events: list[ReconstructionProgress] = []
+    calls = 0
+    recon.progress = events.append
+    result = recon(cartesian_kdata)
+    assert calls == baseline_calls
+    assert events[-1] == ReconstructionProgress('admm', 3, 3, True)
+    torch.testing.assert_close(result.data, baseline.data)
 
 
 def test_convdecoder_progress_no_extra_eval_and_retained_callbacks(

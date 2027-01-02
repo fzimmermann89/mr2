@@ -5,7 +5,7 @@ from typing import Literal
 
 import torch
 
-from mr2.algorithms.optimizers.admm import ADMML2Status, _admm_l2
+from mr2.algorithms.optimizers.admm import ADMML2Status, admm_l2
 from mr2.algorithms.prewhiten_kspace import _prewhiten_tensor, prewhiten_kspace
 from mr2.algorithms.reconstruction.DirectReconstruction import DirectReconstruction
 from mr2.algorithms.reconstruction.Reconstruction import ReconstructionProgress
@@ -121,11 +121,20 @@ class PlugAndPlayReconstruction(DirectReconstruction):
             initial_data = self.dcf_op(kdata.data)[0] if self.dcf_op is not None else kdata.data
             (initial_value,) = acquisition_model.H(initial_data)
 
-        def denoise(image: torch.Tensor, **_kwargs: torch.Tensor) -> tuple[torch.Tensor]:
-            return (self.denoiser(image),)
+        with self._iterative_progress('admm', self.max_iterations) as report:
+            completed = 0
 
-        with self._iterative_progress('admm', self.max_iterations) as on_iteration:
-            (image,) = _admm_l2(
+            def denoise(image: torch.Tensor, **_kwargs: torch.Tensor) -> tuple[torch.Tensor]:
+                # ADMM calls the denoiser once per outer step. Requesting status just
+                # to count steps would also compute the dual residual.
+                nonlocal completed
+                result = self.denoiser(image)
+                if report is not None:
+                    completed += 1
+                    report(completed)
+                return (result,)
+
+            (image,) = admm_l2(
                 denoise,
                 acquisition_model,
                 kdata.data,
@@ -138,6 +147,5 @@ class PlugAndPlayReconstruction(DirectReconstruction):
                 cg_max_iterations=self.cg_max_iterations,
                 cg_tolerance=self.cg_tolerance,
                 callback=self.callback,
-                _on_iteration=on_iteration,
             )
         return IData.from_tensor_and_kheader(image, kdata.header)

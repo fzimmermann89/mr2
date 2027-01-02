@@ -6,7 +6,7 @@ from typing import Literal
 
 import torch
 
-from mr2.algorithms.optimizers.pdhg import PDHGStatus, _pdhg
+from mr2.algorithms.optimizers.pdhg import PDHGStatus, pdhg
 from mr2.algorithms.prewhiten_kspace import _prewhiten_tensor, prewhiten_kspace
 from mr2.algorithms.reconstruction.DirectReconstruction import DirectReconstruction
 from mr2.algorithms.reconstruction.Reconstruction import ReconstructionProgress
@@ -153,15 +153,14 @@ class LowRankReconstruction(DirectReconstruction):
             weight = initial.real.new_tensor(self.regularization_weight)
             penalty = NuclearNorm(weight=weight).to(initial.device)
             regularization_op = self._regularization_operator(initial.shape)
-        with self._iterative_progress('pdhg', self.max_iterations) as on_iteration:
-            (image,) = _pdhg(
+        with self._pdhg_progress(self.max_iterations, self.callback) as callback:
+            (image,) = pdhg(
                 f=0.5 * L2NormSquared(target=kdata.data) | penalty,
                 g=None,
                 operator=acquisition % regularization_op,
                 initial_values=(initial,),
                 max_iterations=self.max_iterations,
                 tolerance=self.tolerance,
-                callback=self.callback,
-                _on_iteration=on_iteration,
+                callback=callback,
             )
         return IData.from_tensor_and_kheader(image, kdata.header)

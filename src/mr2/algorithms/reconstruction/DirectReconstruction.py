@@ -1,11 +1,13 @@
 """Direct Reconstruction by Adjoint Fourier Transform."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Literal
 
 import torch
 
 from mr2.algorithms.optimizers.cg import CGStatus
+from mr2.algorithms.optimizers.pdhg import PDHGStatus
 from mr2.algorithms.reconstruction.Reconstruction import Reconstruction, ReconstructionProgress
 from mr2.data.CsmData import CsmData
 from mr2.data.DcfData import DcfData
@@ -117,6 +119,32 @@ class DirectReconstruction(Reconstruction):
         if report is None:
             return None
         return lambda status: report(status.iteration_number + 1)
+
+    @contextmanager
+    def _pdhg_progress(
+        self, total: int, callback: Callable[[PDHGStatus], bool | None] | None = None
+    ) -> Iterator[Callable[[PDHGStatus], bool | None] | None]:
+        """Report PDHG updates while preserving the optimizer callback's stopping behavior."""
+        with self._iterative_progress('pdhg', total) as report:
+            if report is None:
+                yield callback
+                return
+
+            completed = 0
+            stopped = False
+
+            def observe(status: PDHGStatus) -> bool | None:
+                nonlocal completed, stopped
+                completed = status.iteration_number + 1
+                report(completed)
+                result = callback(status) if callback is not None else None
+                stopped = result is False
+                return result
+
+            yield observe
+            # PDHG returns the converged update before calling its callback.
+            if not stopped and completed < total:
+                report(completed + 1)
 
     def _iterative_initial_value(
         self, acquisition_model: LinearOperator, data: torch.Tensor, right_hand_side: torch.Tensor | None = None

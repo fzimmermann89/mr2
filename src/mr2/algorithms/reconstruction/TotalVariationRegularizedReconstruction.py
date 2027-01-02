@@ -8,7 +8,7 @@ from typing import Literal
 import torch
 
 from mr2.algorithms.optimizers.cg import cg
-from mr2.algorithms.optimizers.pdhg import _pdhg
+from mr2.algorithms.optimizers.pdhg import pdhg
 from mr2.algorithms.prewhiten_kspace import prewhiten_kspace
 from mr2.algorithms.reconstruction.DirectReconstruction import DirectReconstruction
 from mr2.algorithms.reconstruction.Reconstruction import ReconstructionProgress
@@ -165,15 +165,15 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
                 callback=self._cg_callback(on_cg),
             )
 
-        with self._iterative_progress('pdhg', self.max_iterations) as on_pdhg:
-            (img_tensor,) = _pdhg(
+        with self._pdhg_progress(self.max_iterations) as callback:
+            (img_tensor,) = pdhg(
                 f=L2NormSquared(target=kdata.data) | l1_norm,
                 g=None,
                 operator=acquisition_operator % nabla_operator,
                 initial_values=(initial_value,),
                 max_iterations=self.max_iterations,
                 tolerance=self.tolerance,
-                _on_iteration=on_pdhg,
+                callback=callback,
             )
         img = IData.from_tensor_and_kheader(img_tensor, kdata.header)
         return img
