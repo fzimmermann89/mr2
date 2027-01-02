@@ -9,6 +9,7 @@ import torch
 from mr2.algorithms.optimizers.pdhg import PDHGStatus, pdhg
 from mr2.algorithms.prewhiten_kspace import _prewhiten_tensor, prewhiten_kspace
 from mr2.algorithms.reconstruction.DirectReconstruction import DirectReconstruction
+from mr2.algorithms.reconstruction.Reconstruction import ReconstructionProgress
 from mr2.data.CsmData import CsmData
 from mr2.data.DcfData import DcfData
 from mr2.data.IData import IData
@@ -61,6 +62,7 @@ class LowRankReconstruction(DirectReconstruction):
         max_iterations: int = 100,
         tolerance: float = 0,
         callback: Callable[[PDHGStatus], bool | None] | None = None,
+        progress: Callable[[ReconstructionProgress], object] | None = print,
     ) -> None:
         """Initialize low-rank reconstruction.
 
@@ -94,8 +96,11 @@ class LowRankReconstruction(DirectReconstruction):
             Relative change in the image for early stopping. Zero disables this check.
         callback
             Receives PDHG status after each iteration. Return `False` to stop.
+        progress
+            Callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Defaults to `print`. Pass `None` to disable progress output.
         """
-        super().__init__(kdata, fourier_op, csm, noise, dcf)
+        super().__init__(kdata, fourier_op, csm, noise, dcf, progress=progress)
         if noise is not None and isinstance(csm, CsmData | SensitivityOp):
             assert self.csm_op is not None
             self.csm_op = SensitivityOp(_prewhiten_tensor(self.csm_op.csm_tensor, noise))
@@ -140,19 +145,22 @@ class LowRankReconstruction(DirectReconstruction):
 
     def forward(self, kdata: KData) -> IData:
         """Reconstruct the series and retain its original axis order."""
-        if self.noise is not None:
-            kdata = prewhiten_kspace(kdata, self.noise)
-        acquisition = self.fourier_op @ self.csm_op if self.csm_op is not None else self.fourier_op
-        initial = self._iterative_initial_value(acquisition, kdata.data)
-        weight = initial.real.new_tensor(self.regularization_weight)
-        penalty = NuclearNorm(weight=weight).to(initial.device)
-        (image,) = pdhg(
-            f=0.5 * L2NormSquared(target=kdata.data) | penalty,
-            g=None,
-            operator=acquisition % self._regularization_operator(initial.shape),
-            initial_values=(initial,),
-            max_iterations=self.max_iterations,
-            tolerance=self.tolerance,
-            callback=self.callback,
-        )
+        with self._progress_stage('initialization'):
+            if self.noise is not None:
+                kdata = prewhiten_kspace(kdata, self.noise)
+            acquisition = self.fourier_op @ self.csm_op if self.csm_op is not None else self.fourier_op
+            initial = self._iterative_initial_value(acquisition, kdata.data)
+            weight = initial.real.new_tensor(self.regularization_weight)
+            penalty = NuclearNorm(weight=weight).to(initial.device)
+            regularization_op = self._regularization_operator(initial.shape)
+        with self._pdhg_progress(self.max_iterations, self.callback) as callback:
+            (image,) = pdhg(
+                f=0.5 * L2NormSquared(target=kdata.data) | penalty,
+                g=None,
+                operator=acquisition % regularization_op,
+                initial_values=(initial,),
+                max_iterations=self.max_iterations,
+                tolerance=self.tolerance,
+                callback=callback,
+            )
         return IData.from_tensor_and_kheader(image, kdata.header)

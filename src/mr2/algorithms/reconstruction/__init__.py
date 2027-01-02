@@ -1,6 +1,6 @@
 """Pre-built reconstruction algorithms."""
 
-from mr2.algorithms.reconstruction.Reconstruction import Reconstruction
+from mr2.algorithms.reconstruction.Reconstruction import Reconstruction, ReconstructionProgress
 from mr2.algorithms.reconstruction.ConvDecoderReconstruction import ConvDecoderReconstruction
 from mr2.algorithms.reconstruction.DirectReconstruction import DirectReconstruction
 from mr2.algorithms.reconstruction.GaussianSplatReconstruction import GaussianSplatReconstruction
@@ -22,6 +22,7 @@ __all__ = [
     'LowRankReconstruction',
     'PlugAndPlayReconstruction',
     'Reconstruction',
+    'ReconstructionProgress',
     'RegularizedIterativeSENSEReconstruction',
     'TotalVariationRegularizedReconstruction',
 ]

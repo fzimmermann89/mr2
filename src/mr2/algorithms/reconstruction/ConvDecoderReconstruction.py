@@ -10,6 +10,7 @@ from torch import nn
 from mr2.algorithms.optimizers.OptimizerStatus import OptimizerStatus
 from mr2.algorithms.prewhiten_kspace import prewhiten_kspace
 from mr2.algorithms.reconstruction.DirectReconstruction import DirectReconstruction
+from mr2.algorithms.reconstruction.Reconstruction import ReconstructionProgress
 from mr2.data import CsmData, DcfData, IData, KData, KNoise
 from mr2.nn.ComplexAsChannel import ComplexAsChannel
 from mr2.nn.nets.ConvDecoder import ConvDecoder
@@ -53,6 +54,7 @@ class ConvDecoderReconstruction(DirectReconstruction):
         n_levels: int = 6,
         latent_shape: tuple[int, ...] = (8, 4),
         callback: Callable[[OptimizerStatus], bool | None] | None = None,
+        progress: Callable[[ReconstructionProgress], object] | None = print,
     ) -> None:
         """Initialize the reconstruction.
 
@@ -92,6 +94,10 @@ class ConvDecoderReconstruction(DirectReconstruction):
         callback
             Called after each update with zero-based `iteration_number` and
             `solution=(image,)` in mr2 layout. Return `False` to stop.
+        progress
+            Callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Defaults to `print`. Pass `None` to disable progress output.
+            Unlike `callback`, progress-only reporting does not run an extra generator evaluation per iteration.
         """
         if max_iterations < 0:
             raise ValueError('max_iterations must be nonnegative.')
@@ -101,7 +107,7 @@ class ConvDecoderReconstruction(DirectReconstruction):
             raise ValueError('n_features and n_levels must be positive.')
         if not latent_shape or min(latent_shape) < 1:
             raise ValueError('latent_shape must contain positive sizes.')
-        super().__init__(kdata, fourier_op, csm, noise, dcf)
+        super().__init__(kdata, fourier_op, csm, noise, dcf, progress=progress)
         self.max_iterations = max_iterations
         self.learning_rate = learning_rate
         self.n_features = n_features
@@ -116,61 +122,66 @@ class ConvDecoderReconstruction(DirectReconstruction):
             raise ValueError('Expected complex k-space data.')
         if self.csm_op is None and kdata.data.shape[-4] != 1:
             raise ValueError('Sensitivity maps are required for multicoil object reconstruction.')
-        if self.noise is not None:
-            kdata = prewhiten_kspace(kdata, self.noise)
-        acquisition = self.fourier_op @ self.csm_op if self.csm_op is not None else self.fourier_op
-        data = kdata.data.detach()
-        with torch.no_grad():
-            adjoint_op = acquisition.H @ self.dcf_op if self.dcf_op is not None else acquisition.H
-            (adjoint,) = adjoint_op(data)
-            shape = adjoint.shape
+        with self._progress_stage('initialization'):
+            if self.noise is not None:
+                kdata = prewhiten_kspace(kdata, self.noise)
+            acquisition = self.fourier_op @ self.csm_op if self.csm_op is not None else self.fourier_op
+            data = kdata.data.detach()
+            with torch.no_grad():
+                adjoint_op = acquisition.H @ self.dcf_op if self.dcf_op is not None else acquisition.H
+                (adjoint,) = adjoint_op(data)
+                shape = adjoint.shape
 
-        if shape[-4] != 1:
-            raise ValueError('The acquisition model must map a single complex object to k-space.')
-        n_dim = len(self.latent_shape)
-        object_shape = (*shape[:-4], *shape[-3:])
-        if n_dim > len(object_shape):
-            raise ValueError('latent_shape has more dimensions than the coil-combined image.')
-        image_shape = tuple(object_shape[-n_dim:])
-        with torch.no_grad():
-            scale_dims = tuple(range(-max(3, n_dim), 0))
-            scale = adjoint.squeeze(-4).abs().square().mean(dim=scale_dims, keepdim=True).sqrt().unsqueeze(-4)
-            scale = scale.clamp_min(torch.finfo(data.real.dtype).eps)
-            gram, (zero_filled,) = acquisition.gram, acquisition.H(data / scale)
-        models = nn.ModuleList(
-            ComplexAsChannel(ConvDecoder(n_dim, self.n_features, 2, image_shape, self.n_features, self.n_levels)).to(
-                device=data.device, dtype=data.real.dtype
+            if shape[-4] != 1:
+                raise ValueError('The acquisition model must map a single complex object to k-space.')
+            n_dim = len(self.latent_shape)
+            object_shape = (*shape[:-4], *shape[-3:])
+            if n_dim > len(object_shape):
+                raise ValueError('latent_shape has more dimensions than the coil-combined image.')
+            image_shape = tuple(object_shape[-n_dim:])
+            with torch.no_grad():
+                scale_dims = tuple(range(-max(3, n_dim), 0))
+                scale = adjoint.squeeze(-4).abs().square().mean(dim=scale_dims, keepdim=True).sqrt().unsqueeze(-4)
+                scale = scale.clamp_min(torch.finfo(data.real.dtype).eps)
+                gram, (zero_filled,) = acquisition.gram, acquisition.H(data / scale)
+            models = nn.ModuleList(
+                ComplexAsChannel(
+                    ConvDecoder(n_dim, self.n_features, 2, image_shape, self.n_features, self.n_levels)
+                ).to(device=data.device, dtype=data.real.dtype)
+                for _ in range(math.prod(object_shape[:-n_dim]))
             )
-            for _ in range(math.prod(object_shape[:-n_dim]))
-        )
-        latents = [
-            torch.rand((1, self.n_features, *self.latent_shape), device=data.device, dtype=data.real.dtype)
-            for _ in models
-        ]
+            latents = [
+                torch.rand((1, self.n_features, *self.latent_shape), device=data.device, dtype=data.real.dtype)
+                for _ in models
+            ]
 
-        def image() -> torch.Tensor:
-            return (
-                torch.cat([model(z) for model, z in zip(models, latents, strict=True)])
-                .reshape(object_shape)
-                .unsqueeze(-4)
-            )
+            def image() -> torch.Tensor:
+                return (
+                    torch.cat([model(z) for model, z in zip(models, latents, strict=True)])
+                    .reshape(object_shape)
+                    .unsqueeze(-4)
+                )
 
-        parameters = tuple(models.parameters())
-        optimizer = torch.optim.Adam(parameters, lr=self.learning_rate)
-        for iteration in range(self.max_iterations):
-            optimizer.zero_grad(set_to_none=True)
-            prediction = image()
-            with torch.no_grad():  # gradient of the mean squared error in k-space with respect to the image
-                gradient = 2 / data.numel() * (gram(prediction)[0] - zero_filled)
-            if not gradient.isfinite().all():
-                raise RuntimeError('Non-finite gradient in ConvDecoder fit.')
-            prediction.backward(gradient, inputs=parameters)
-            optimizer.step()
-            if self.callback is not None:
-                with torch.no_grad():
-                    solution = image() * scale
-                if self.callback(OptimizerStatus(solution=(solution,), iteration_number=iteration)) is False:
-                    break
+            parameters = tuple(models.parameters())
+            optimizer = torch.optim.Adam(parameters, lr=self.learning_rate)
+
+        with self._iterative_progress('adam', self.max_iterations) as on_iteration:
+            for iteration in range(self.max_iterations):
+                optimizer.zero_grad(set_to_none=True)
+                prediction = image()
+                with torch.no_grad():  # gradient of the mean squared error in k-space with respect to the image
+                    gradient = 2 / data.numel() * (gram(prediction)[0] - zero_filled)
+                if not gradient.isfinite().all():
+                    raise RuntimeError('Non-finite gradient in ConvDecoder fit.')
+                prediction.backward(gradient, inputs=parameters)
+                optimizer.step()
+                if on_iteration is not None:
+                    on_iteration(iteration + 1)
+                if self.callback is not None:
+                    with torch.no_grad():
+                        solution = image() * scale
+                    if self.callback(OptimizerStatus(solution=(solution,), iteration_number=iteration)) is False:
+                        break
         with torch.no_grad():
             result = image() * scale
         return IData.from_tensor_and_kheader(result, kdata.header)
