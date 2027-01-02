@@ -63,7 +63,7 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
         initialization_iterations: int = 5,
         regularization_dim: Sequence[int],
         regularization_weight: float | Sequence[float] | Sequence[torch.Tensor],
-        progress: Callable[[ReconstructionProgress], object] | None = None,
+        progress: Callable[[ReconstructionProgress], object] | None = print,
     ) -> None:
         """Initialize TotalVariationRegularizedReconstruction.
 
@@ -99,7 +99,8 @@ class TotalVariationRegularizedReconstruction(DirectReconstruction):
             Strengths of the regularization (:math:`l_i`). If a single values is given, it is applied to all dimensions.
             If a sequence is given, it must have the same length as `regularization_dim`.
         progress
-            Optional callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Defaults to `print`. Pass `None` to disable progress output.
 
         Raises
         ------

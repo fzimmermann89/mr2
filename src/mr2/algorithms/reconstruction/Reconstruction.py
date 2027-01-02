@@ -63,16 +63,17 @@ class Reconstruction(TensorAttributeMixin, torch.nn.Module, ABC):
     fourier_op: LinearOperator
     """Fourier Operator."""
 
-    progress: Callable[[ReconstructionProgress], object] | None = None
+    progress: Callable[[ReconstructionProgress], object] | None = print
     """Optional callback receiving `ReconstructionProgress` events during setup and execution."""
 
-    def __init__(self, *, progress: Callable[[ReconstructionProgress], object] | None = None) -> None:
+    def __init__(self, *, progress: Callable[[ReconstructionProgress], object] | None = print) -> None:
         """Initialize the reconstruction base class.
 
         Parameters
         ----------
         progress
-            Optional callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Defaults to `print`. Pass `None` to disable progress output.
             Return values are ignored.
         """
         super().__init__()

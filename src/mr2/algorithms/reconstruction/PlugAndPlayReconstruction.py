@@ -57,7 +57,7 @@ class PlugAndPlayReconstruction(DirectReconstruction):
         cg_max_iterations: int = 128,
         cg_tolerance: float = 1e-6,
         callback: Callable[[ADMML2Status], bool | None] | None = None,
-        progress: Callable[[ReconstructionProgress], object] | None = None,
+        progress: Callable[[ReconstructionProgress], object] | None = print,
     ) -> None:
         """Initialize the acquisition model and solver controls.
 
@@ -94,7 +94,8 @@ class PlugAndPlayReconstruction(DirectReconstruction):
         callback
             Optional callback receiving `ADMML2Status` after each iteration.
         progress
-            Optional callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Defaults to `print`. Pass `None` to disable progress output.
             Iterative progress tracks outer ADMM iterations only.
         """
         super().__init__(kdata, fourier_op, csm, noise, dcf, progress=progress)

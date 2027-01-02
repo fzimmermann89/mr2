@@ -122,12 +122,12 @@ a `~mr2.operators.FourierOp` to model the coil signals at the measured
 coordinates. You can extend the model with motion operators or signal models
 and choose a solver from `mr2.algorithms.optimizers`.
 
-All high-level reconstructions are silent by default. Pass ``progress=print``
-to print one line per update during setup and reconstruction::
+All high-level reconstructions print one line per progress update by default.
+Pass ``progress=None`` to silence both setup and reconstruction::
 
     from mr2.algorithms.reconstruction import RegularizedIterativeSENSEReconstruction
 
-    recon = RegularizedIterativeSENSEReconstruction(kdata, n_iterations=5, progress=print)
+    recon = RegularizedIterativeSENSEReconstruction(kdata, n_iterations=5, progress=None)
     img = recon(kdata)
 
 You can also pass a function that receives a

@@ -37,7 +37,7 @@ class GrappaReconstruction(Reconstruction):
         *,
         regularization: float = 0.01,
         csm: Callable[[IData], CsmData] | CsmData | SensitivityOp | None = CsmData.from_idata_walsh,
-        progress: Callable[[ReconstructionProgress], object] | None = None,
+        progress: Callable[[ReconstructionProgress], object] | None = print,
     ) -> None:
         """Initialize the reconstruction and calibrate reusable kernels.
 
@@ -62,7 +62,8 @@ class GrappaReconstruction(Reconstruction):
             Set to None to return separate coil images. For differentiable
             reconstruction, construct on the target device.
         progress
-            Optional callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Defaults to `print`. Pass `None` to disable progress output.
         """
         super().__init__(progress=progress)
         self.acs = acs

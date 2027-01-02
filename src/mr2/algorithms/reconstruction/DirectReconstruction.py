@@ -29,7 +29,7 @@ class DirectReconstruction(Reconstruction):
         noise: KNoise | None = None,
         dcf: DcfData | DensityCompensationOp | Literal['voronoi', 'pipe'] | None = 'voronoi',
         *,
-        progress: Callable[[ReconstructionProgress], object] | None = None,
+        progress: Callable[[ReconstructionProgress], object] | None = print,
     ):
         """Initialize DirectReconstruction.
 
@@ -60,7 +60,8 @@ class DirectReconstruction(Reconstruction):
             K-space sampling density compensation. If ``'voronoi'`` or ``'pipe'``, it is calculated from the trajectory
             of `kdata` with the respective method, see `~mr2.data.DcfData`. If `None`, no compensation is performed.
         progress
-            Optional callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Defaults to `print`. Pass `None` to disable progress output.
 
         Raises
         ------

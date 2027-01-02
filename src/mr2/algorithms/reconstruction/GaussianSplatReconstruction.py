@@ -52,7 +52,7 @@ class GaussianSplatReconstruction(DirectReconstruction):
         max_iterations: int = 500,
         learning_rate: float = 0.03,
         callback: Callable[[OptimizerStatus], bool | None] | None = None,
-        progress: Callable[[ReconstructionProgress], object] | None = None,
+        progress: Callable[[ReconstructionProgress], object] | None = print,
     ) -> None:
         """Configure the acquisition and Gaussian fit.
 
@@ -88,7 +88,8 @@ class GaussianSplatReconstruction(DirectReconstruction):
         callback
             Receives the current image before coil combination and the iteration number. Return False to stop.
         progress
-            Optional callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Defaults to `print`. Pass `None` to disable progress output.
             Unlike `callback`, progress-only reporting does not render intermediate images per iteration.
         """
         if isinstance(csm, CsmData | SensitivityOp):

@@ -62,7 +62,7 @@ class LowRankReconstruction(DirectReconstruction):
         max_iterations: int = 100,
         tolerance: float = 0,
         callback: Callable[[PDHGStatus], bool | None] | None = None,
-        progress: Callable[[ReconstructionProgress], object] | None = None,
+        progress: Callable[[ReconstructionProgress], object] | None = print,
     ) -> None:
         """Initialize low-rank reconstruction.
 
@@ -97,7 +97,8 @@ class LowRankReconstruction(DirectReconstruction):
         callback
             Receives PDHG status after each iteration. Return `False` to stop.
         progress
-            Optional callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Defaults to `print`. Pass `None` to disable progress output.
         """
         super().__init__(kdata, fourier_op, csm, noise, dcf, progress=progress)
         if noise is not None and isinstance(csm, CsmData | SensitivityOp):

@@ -54,7 +54,7 @@ class ConvDecoderReconstruction(DirectReconstruction):
         n_levels: int = 6,
         latent_shape: tuple[int, ...] = (8, 4),
         callback: Callable[[OptimizerStatus], bool | None] | None = None,
-        progress: Callable[[ReconstructionProgress], object] | None = None,
+        progress: Callable[[ReconstructionProgress], object] | None = print,
     ) -> None:
         """Initialize the reconstruction.
 
@@ -95,7 +95,8 @@ class ConvDecoderReconstruction(DirectReconstruction):
             Called after each update with zero-based `iteration_number` and
             `solution=(image,)` in mr2 layout. Return `False` to stop.
         progress
-            Optional callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Defaults to `print`. Pass `None` to disable progress output.
             Unlike `callback`, progress-only reporting does not run an extra generator evaluation per iteration.
         """
         if max_iterations < 0:

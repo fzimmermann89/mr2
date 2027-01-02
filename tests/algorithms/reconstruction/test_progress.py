@@ -64,10 +64,8 @@ def _undersampled_grappa_kdata(full: KData) -> KData:
 
 
 def test_print_progress(cartesian_kdata: KData, capsys: pytest.CaptureFixture[str]) -> None:
-    """The built-in print function reports early completion with the actual step count."""
-    recon = RegularizedIterativeSENSEReconstruction(
-        fourier_op=IdentityOp(), csm=None, dcf=None, n_iterations=5, progress=print
-    )
+    """Progress prints by default, including the actual step count at early completion."""
+    recon = RegularizedIterativeSENSEReconstruction(fourier_op=IdentityOp(), csm=None, dcf=None, n_iterations=5)
     recon(cartesian_kdata)
     assert capsys.readouterr().out.splitlines() == [
         'initialization 0/1',
@@ -76,6 +74,9 @@ def test_print_progress(cartesian_kdata: KData, capsys: pytest.CaptureFixture[st
         'cg 1/5',
         'cg 1/5 (done)',
     ]
+
+    DirectReconstruction(cartesian_kdata, progress=None)(cartesian_kdata)
+    assert capsys.readouterr().out == ''
 
 
 def test_direct_setup_recalculation_and_execution(cartesian_kdata: KData) -> None:

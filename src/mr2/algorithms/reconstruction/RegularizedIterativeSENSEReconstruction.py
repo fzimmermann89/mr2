@@ -66,7 +66,7 @@ class RegularizedIterativeSENSEReconstruction(DirectReconstruction):
         regularization_data: float | torch.Tensor | None = None,
         regularization_weight: float | torch.Tensor = 0.0,
         regularization_op: LinearOperator | None = None,
-        progress: Callable[[ReconstructionProgress], object] | None = None,
+        progress: Callable[[ReconstructionProgress], object] | None = print,
     ) -> None:
         r"""Initialize RegularizedIterativeSENSEReconstruction.
 
@@ -102,7 +102,8 @@ class RegularizedIterativeSENSEReconstruction(DirectReconstruction):
             Linear operator :math:`B` applied to the current estimate in the regularization term. If None, nothing is
             applied to the current estimate.
         progress
-            Optional callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Callback receiving `ReconstructionProgress` events during setup, recalculation and execution.
+            Defaults to `print`. Pass `None` to disable progress output.
 
         References
         ----------
